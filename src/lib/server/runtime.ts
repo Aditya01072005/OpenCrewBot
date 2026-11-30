@@ -2,17 +2,20 @@
 // sessions, thread history, tool approvals and ask-user suspensions. This file
 // gives each bot one controller, each conversation one session, and folds the
 // controller's events into the chat messages the UI renders.
+import { RequestContext } from "@mastra/core/request-context";
 import { Agent } from "@mastra/core/agent";
 import { AgentController, type AgentControllerEvent, type Session } from "@mastra/core/agent-controller";
 import type { MastraBrowser } from "@mastra/core/browser";
 import { LibSQLStore } from "@mastra/libsql";
 import { Memory } from "@mastra/memory";
 import { randomUUID } from "node:crypto";
-import type { Bot, ChatMessage, ConversationId, Part, RouteNote } from "@/lib/shared/types";
-import { MASTRA_DB_URL, OWNER_ID, isMock } from "./config";
+import type { Bot, ChatMessage, ConversationId, ModelTask, Part, RouteNote } from "@/lib/shared/types";
+import { MASTRA_DB_URL, OWNER_ID } from "./config";
 import { conversationGeneration, getBot, saveMessage } from "./db";
 import { publish } from "./bus";
-import { costUsd, findModel } from "./models";
+import { costUsd, cachedModel, findModel } from "./models";
+import { routedModel, type Attempt } from "./inference";
+import { botProvider, classifyTask, modelPlan } from "./model-routing";
 import { createMockModel } from "./mock-model";
 import { announceLiveView, createSession, releaseSession } from "./browserbase";
 import { buildConnectorTools, connectionsVersion } from "./connectors";
@@ -64,24 +67,23 @@ const key = (conversationId: ConversationId, botId: string) => `${conversationId
 /** Settings that need a new controller when they change. Persona text doesn't:
  * the system prompt is rebuilt from the latest bot on every model call. */
 async function signatureOf(bot: Bot): Promise<string> {
-  // The model isn't here: it's read from the latest bot on every call, so a
-  // model switch applies to the next reply without dropping any sessions.
-  // Connections are, along with a version that bumps when any app or server changes.
+  // Connector changes and model settings can change the tools or browser available to a session.
   return JSON.stringify({
     tools: bot.tools,
     approval: bot.approval,
     connections: bot.connections,
     connectionsVersion: bot.connections.length ? await connectionsVersion() : 0,
-    mock: isMock(),
+    mock: botProvider(bot) === "mock",
+    modelPlan: [bot.provider, bot.model, bot.taskModels, bot.fallbackModels],
   });
 }
 
 /** A Browserbase cloud browser, reached over CDP. The session starts on the
  * bot's first browser action and is released when its controller closes. */
 async function createBrowser(bot: Bot): Promise<MastraBrowser | undefined> {
-  if (!bot.tools.browser) return undefined;
+  if (!bot.tools.browser || botProvider(bot) === "mock") return undefined;
   const { AgentBrowser } = await import("@mastra/agent-browser");
-  const model = isMock() ? undefined : await findModel(bot.model);
+  const model = botProvider(bot) === "nebius" && !bot.taskModels && !bot.fallbackModels?.length ? await findModel(bot.model) : undefined;
   return new AgentBrowser({
     cdpUrl: () => createSession(bot.id),
     scope: "shared",
@@ -95,14 +97,22 @@ async function createBrowser(bot: Bot): Promise<MastraBrowser | undefined> {
 async function buildRuntime(bot: Bot): Promise<BotRuntime> {
   const holder = { bot };
   const memory = new Memory({ storage: state.storage, options: { lastMessages: 40 } });
-  const builtIn = buildTools(bot);
-  const connectors = await buildConnectorTools(bot, `bot-${bot.id}-${Date.now()}`);
+  const mock = botProvider(bot) === "mock";
+  const builtIn = buildTools(bot, mock);
+  const connectors = mock ? { tools: {}, capabilities: [], close: async () => {} }
+    : await buildConnectorTools(bot, `bot-${bot.id}-${Date.now()}`);
   const capabilities = [...builtIn.capabilities, ...connectors.capabilities];
   const agent = new Agent({
     id: `bot-${bot.id}`,
     name: bot.name,
     instructions: () => systemPrompt(holder.bot, capabilities, builtIn.instructions),
-    model: isMock() ? createMockModel(bot.name) : () => `nebius/${holder.bot.model}`,
+    maxRetries: 0,
+    model: mock ? createMockModel(bot.name) : ({ requestContext }) => {
+      const turnKey = requestContext?.get("opencrewbotTurn");
+      const folder = typeof turnKey === "string" ? state.folders.get(turnKey) : undefined;
+      const task = folder?.message.modelTask;
+      return routedModel(modelPlan(holder.bot, task), task === "structured", (attempt) => folder?.record(attempt));
+    },
     tools: { ...connectors.tools, ...builtIn.tools },
     memory,
   });
@@ -144,7 +154,8 @@ async function dropRuntime(botId: string): Promise<void> {
 
 async function runtimeFor(bot: Bot): Promise<BotRuntime> {
   let runtime = state.runtimes.get(bot.id);
-  if (runtime && runtime.signature !== (await signatureOf(bot)) && !isBotBusy(bot.id)) {
+  if (runtime && runtime.signature !== (await signatureOf(bot))) {
+    if (isBotBusy(bot.id)) throw new Error("Bot settings changed during another conversation. Wait for that turn to finish and retry.");
     await dropRuntime(bot.id);
     runtime = undefined;
   }
@@ -202,13 +213,15 @@ class TurnFolder {
   private textPart = new Map<string, number>();
   private reasoningPart = new Map<string, number>();
   private toolPart = new Map<string, number>();
-  private input = 0;
-  private output = 0;
+  private readonly started = performance.now();
+  readonly requestContext = new RequestContext();
   private resolveDone!: (m: ChatMessage) => void;
   readonly done = new Promise<ChatMessage>((r) => (this.resolveDone = r));
   finished = false;
 
-  constructor(conversationId: ConversationId, bot: Bot, route?: RouteNote) {
+  constructor(conversationId: ConversationId, bot: Bot, task?: ModelTask, route?: RouteNote) {
+    this.requestContext.set("opencrewbotTurn", key(conversationId, bot.id));
+    const target = modelPlan(bot, task)[0];
     this.message = {
       id: randomUUID(),
       conversationId,
@@ -217,9 +230,19 @@ class TurnFolder {
       createdAt: new Date().toISOString(),
       status: "streaming",
       parts: [],
-      model: isMock() ? "mock" : bot.model,
+      model: target?.model ?? "mock",
+      provider: target?.provider ?? "mock",
+      modelTask: task,
       route,
     };
+  }
+
+  record(attempt: Attempt) {
+    const cost = attempt.provider === "ollama" ? 0 : attempt.input === undefined || attempt.output === undefined ? null
+      : costUsd(cachedModel(attempt.model, attempt.provider), attempt.input, attempt.output);
+    (this.message.inference ??= []).push({ ...attempt, costUsd: cost });
+    this.message.provider = attempt.provider;
+    this.message.model = attempt.model;
   }
 
   private emit(persist = false) {
@@ -303,12 +326,6 @@ class TurnFolder {
         this.emit(true);
         break;
       }
-      case "usage_update": {
-        const u = event.usage as { promptTokens?: number; completionTokens?: number };
-        this.input += u.promptTokens ?? 0;
-        this.output += u.completionTokens ?? 0;
-        break;
-      }
       case "error": {
         this.message.error = event.error?.message || "The model returned an error.";
         break;
@@ -343,12 +360,14 @@ class TurnFolder {
         p.status = status === "stopped" ? "denied" : "error";
       }
     }
-    if (this.message.model !== "mock") {
-      const model = await findModel(this.message.model ?? "");
-      this.message.usage = { input: this.input, output: this.output, costUsd: costUsd(model, this.input, this.output) };
-    } else {
-      this.message.usage = { input: this.input, output: this.output, costUsd: null };
-    }
+    const attempts = this.message.inference ?? [];
+    this.message.usage = {
+      input: attempts.reduce((sum, item) => sum + (item.input ?? 0), 0),
+      output: attempts.reduce((sum, item) => sum + (item.output ?? 0), 0),
+      costUsd: attempts.length && attempts.every((item) => item.costUsd !== null)
+        ? attempts.reduce((sum, item) => sum + (item.costUsd ?? 0), 0) : null,
+      latencyMs: Math.round(performance.now() - this.started),
+    };
     await saveMessage(this.message);
     publish({ type: "message", message: this.message });
     this.resolveDone(this.message);
@@ -362,6 +381,7 @@ export interface TurnRequest {
   conversationId: ConversationId;
   /** What the bot receives: the person's words, or a room's catch-up text. */
   content: string;
+  taskText?: string;
   route?: RouteNote;
 }
 
@@ -381,11 +401,11 @@ export function runTurn(request: TurnRequest): Promise<ChatMessage | null> {
   return next;
 }
 
-async function executeTurn({ bot, conversationId, content, route }: TurnRequest): Promise<ChatMessage> {
+async function executeTurn({ bot, conversationId, content, taskText, route }: TurnRequest): Promise<ChatMessage> {
   const latest = (await getBot(bot.id)) ?? bot;
   const k = key(conversationId, latest.id);
-  const folder = new TurnFolder(conversationId, latest, route);
-  setRunning(conversationId, latest.id, true);
+  const folder = new TurnFolder(conversationId, latest, classifyTask(taskText ?? content), route);
+  const epoch = stopEpochOf(conversationId);
   state.folders.set(k, folder);
   await saveMessage(folder.message);
   publish({ type: "message", message: folder.message });
@@ -393,8 +413,13 @@ async function executeTurn({ bot, conversationId, content, route }: TurnRequest)
   let unsubscribe: (() => void) | undefined;
   try {
     const session = await sessionFor(latest, conversationId);
+    if (stopEpochOf(conversationId) !== epoch) {
+      await folder.finish("stopped");
+      return folder.message;
+    }
+    setRunning(conversationId, latest.id, true);
     unsubscribe = session.subscribe((event) => folder.handle(event));
-    await session.sendMessage({ content });
+    await session.sendMessage({ content, requestContext: folder.requestContext });
     // The run settled. If no terminal event reached us and nothing waits on the
     // person, close the turn here so it never hangs as "streaming".
     if (!folder.finished && !folder.waitingOnPerson()) await folder.finish("done");
@@ -412,7 +437,7 @@ async function executeTurn({ bot, conversationId, content, route }: TurnRequest)
 export async function respondToApproval(conversationId: ConversationId, botId: string, toolCallId: string, approve: boolean) {
   const session = state.sessions.get(key(conversationId, botId));
   if (!session) throw new Error("That request is no longer waiting. The bot may have restarted.");
-  await session.respondToToolApproval({ toolCallId, decision: approve ? "approve" : "decline" });
+  await session.respondToToolApproval({ toolCallId, decision: approve ? "approve" : "decline", requestContext: state.folders.get(key(conversationId, botId))?.requestContext });
 }
 
 export async function answerQuestion(conversationId: ConversationId, botId: string, toolCallId: string, answer: string) {
@@ -420,7 +445,7 @@ export async function answerQuestion(conversationId: ConversationId, botId: stri
   const session = state.sessions.get(k);
   if (!session) throw new Error("That question is no longer waiting. The bot may have restarted.");
   state.folders.get(k)?.answer(toolCallId, answer);
-  await session.respondToToolSuspension({ toolCallId, resumeData: answer });
+  await session.respondToToolSuspension({ toolCallId, resumeData: answer, requestContext: state.folders.get(k)?.requestContext });
 }
 
 export async function stopConversation(conversationId: ConversationId) {

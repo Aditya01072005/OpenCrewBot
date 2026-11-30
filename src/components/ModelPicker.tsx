@@ -176,7 +176,7 @@ function ModelDialog({ value, onPick, onClose }: { value: string; onPick: (id: s
         <Sparkles size={13} className="mt-px shrink-0" />
         <span>
           {live ? `Live from Nebius Token Factory. Prices are $ in / out per 1M tokens. ` : "Built-in list. Add NEBIUS_API_KEY for the live catalog. "}
-          Auto routing, where Jev picks a model per message, is coming soon.
+
         </span>
       </p>
     </Drawer>

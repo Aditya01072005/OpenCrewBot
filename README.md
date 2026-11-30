@@ -16,7 +16,7 @@ Built with [Mastra](https://mastra.ai) and [Nebius Token Factory](https://tokenf
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
 [![Built by Studio1 team](https://img.shields.io/badge/built%20by-Studio1%20team-ff6b1a)](https://studio1hq.com)
 
-Run OpenCrewBot on your own machine. Bring a Nebius Token Factory key for the models, and optionally Tavily, Browserbase and Jev keys for search, browsing and room routing. With no keys at all, it runs in mock mode so you can try the whole interface first.
+Run OpenCrewBot on your own machine. Use local Ollama, Nebius Token Factory, or a configurable OpenAI-compatible endpoint. Tavily, Browserbase, Composio and Jev are optional. Choose Mock to demo chat and local tools offline.
 
 </div>
 
@@ -44,7 +44,7 @@ OpenCrewBot treats AI as a messaging app. Every contact in the sidebar is a bot 
 
 Give each bot a name, a role, instructions, a model and a set of tools. Each reply shows its tokens and cost.
 
-**Choose the model from the bot's Details.** **Change** opens a model sheet with three suggested picks (fastest, best all-rounder, strongest) and every model in Nebius Token Factory's live catalog, with search, context size, tool support and price. A new model applies from the bot's next reply, with no restart. Automatic routing, where Jev picks a model for each message, is coming soon.
+**Choose the provider and model in the bot's editor.** The Nebius picker includes suggestions, catalog search, capability flags and prices. Under **Task routing and fallbacks**, set overrides for research, coding and structured JSON. A matching override runs first, followed by the default model and up to three ordered live fallbacks.
 
 The details panel keeps a short summary of the bot, with the full editor one click away. Changes apply from the bot's next reply.
 
@@ -123,7 +123,7 @@ OpenCrewBot doesn't build its own agent loop. Each bot gets a Mastra [`AgentCont
 
 ![Diagram](/public/image.png)
 
-All keys stay on the server. Without a Nebius key, bots run on a scripted mock model that streams replies and calls the real tools, so every part of the interface can be tried before you connect anything.
+Model and integration API keys stay on the server. Mock replies are scripted and labeled, and can use local memory and question cards. Mock turns skip external tools and room routing services.
 
 ## Get started
 
@@ -139,11 +139,16 @@ pnpm dev
 
 Open **http://localhost:3000**. On first run OpenCrewBot creates three bots (Scout for research, Quill for writing, Atlas for planning) and a room called Studio.
 
-Add your keys to `.env`, then restart `pnpm dev`. Every key is optional:
+New bots default to `qwen3:4b` on Ollama at `http://127.0.0.1:11434`. Start Ollama and run `ollama pull qwen3:4b` before using that default. Existing bots without a provider keep their Nebius model. Add settings to `.env`, then restart `pnpm dev`.
 
 | Variable | What it turns on |
 | --- | --- |
-| `NEBIUS_API_KEY` | Real models from [Nebius Token Factory](https://tokenfactory.nebius.com). Without it, bots use the mock model. |
+| `NEBIUS_API_KEY` | Required for [Nebius Token Factory](https://tokenfactory.nebius.com) models. |
+| `OLLAMA_BASE_URL`, `OLLAMA_CONCURRENCY` | Ollama base URL and maximum parallel requests. Default concurrency is 1 per app process. |
+| `OPENAI_COMPATIBLE_BASE_URL`, `OPENAI_COMPATIBLE_API_KEY` | Chat Completions base URL (usually ending in `/v1`) and optional bearer key. One compatible endpoint per installation. |
+| `OPENAI_COMPATIBLE_INPUT_PER_M`, `OPENAI_COMPATIBLE_OUTPUT_PER_M` | Optional USD prices per million input and output tokens for the compatible endpoint. |
+| `OPENCREWBOT_MODEL_TIMEOUT_MS`, `OPENCREWBOT_MODEL_RETRIES` | Per-attempt deadline (default 180,000 ms) and additional attempts per model (default 1, maximum 2). |
+| `OPENCREWBOT_MOCK` | Set to `1` to force offline mock mode for the installation. |
 | `TAVILY_API_KEY` | Web search, page reading and site crawls. |
 | `BROWSERBASE_API_KEY` | Cloud browsers for bots with the Browser tool. |
 | `BROWSERBASE_PROJECT_ID` | Optional. Inferred from the key when empty. |
@@ -154,18 +159,15 @@ Add your keys to `.env`, then restart `pnpm dev`. Every key is optional:
 | `OPENCREWBOT_DATA_DIR` | Where data lives (default `./data`). |
 | `OPENCREWBOT_ALLOWED_HOSTS` | Extra host names the API answers to, comma-separated. Only for deliberate setups behind your own sign-in. |
 
-**No keys yet?** Try these in a bot's chat in mock mode:
+Select **Mock (offline)** on a bot to try `remember that I like short answers` and `ask me something` without a model server. Live model errors are shown in chat after the configured live models are exhausted. Retry and fallback are allowed before reply content or a tool call streams.
 
-- `remember that I like short answers` calls the memory tool and writes to `MEMORY.md`.
-- `ask me something` shows a question card and resumes when you answer.
-- `open https://example.com` shows an approval card first, in a bot with the Browser tool on.
-- `search for Nebius Token Factory` runs a real Tavily search once `TAVILY_API_KEY` is set.
+Use `/json` to request a JSON object, for example `/json Return an object with a summary field`. The app buffers and validates JSON before displaying it. Structured turns skip tools. Normal turns stream text and retain their tool settings. Ollama requests ask Qwen3 for a direct answer, discard its separate thinking stream, and give thinking plus output a 1,536-token budget.
 
 ## Data and privacy
 
 Bots, rooms and the chat transcript are stored in SQLite at `data/opencrewbot.db`. Mastra keeps each bot's model-side thread history in `data/mastra.db`. Each bot's memory is `data/workspaces/<botId>/MEMORY.md`. Nothing leaves your machine except calls to the services you configure:
 
-- **Nebius Token Factory** receives each bot's system prompt (including its `MEMORY.md`), the conversation, and tool results.
+- **The selected live inference provider** receives each bot's system prompt (including its `MEMORY.md`), the conversation, and tool results.
 - **Tavily** receives search queries and the URLs a bot reads or crawls.
 - **Browserbase** runs the cloud browser, so it sees the pages a bot visits and anything typed into them. Sessions are released when a bot is reset or deleted, and expire after `BROWSERBASE_SESSION_MINUTES`.
 - **Jev** receives the room name, member names and descriptions, the last few room messages and the new message, when an Auto room has no @mention.
@@ -181,7 +183,7 @@ It assumes one local owner and has no sign-in. To keep it that way, `pnpm dev` a
 | Area | Included |
 | --- | --- |
 | Bots | Name, role, instructions, color, model, tools and approval level per bot; pin, search, unread counts, live typing status |
-| Models | Model sheet with suggested picks, search and the live Token Factory catalog; switch without a restart; tokens and cost on every reply |
+| Models | Per-bot provider and model, task overrides, live fallbacks, Nebius catalog, provider-reported tokens, elapsed time and estimated cost when available |
 | Connections | Composio apps with one-click sign-in, your own MCP servers (GitHub preset), per-bot access, approval for actions |
 | Chat | Streaming Markdown, reasoning, tool steps with sources, Stop, and messages queued while a bot is busy |
 | Rooms | @mentions, `@everyone`, Auto routing with Jev, Lead and Everyone modes, bot-to-bot hand-offs |
@@ -189,7 +191,7 @@ It assumes one local owner and has no sign-in. To keep it that way, `pnpm dev` a
 | Approvals | Allow once / Deny cards for browser actions, plus ask-you question cards that resume the run |
 | Browser | Browserbase session per bot, embedded live view with takeover, release on reset |
 | Code mode | Multi-tool TypeScript in a QuickJS sandbox with no filesystem or network access |
-| Mock mode | A scripted model that exercises the real tools, approvals and streaming without any keys |
+| Mock mode | Explicit offline mode for streaming, local memory and question cards |
 
 **What's been verified.** On October 13 and 14, 2026, these were tested locally with the mock model: streaming, tool calls, memory writes, approvals (Allow, Deny, and Stop while waiting), question cards, room @mentions and hand-offs, restart recovery, and the production build. The Browserbase path was tested by driving a local Chrome over the same CDP connection. MCP servers were tested against DeepWiki's public server (add, test, and loading its tools into a bot). The live model list comes from Token Factory, and Mastra's router was checked to accept every model on it. **Still to verify with live services:** Composio sign-in and app actions, Browserbase sessions, Jev routing, and how reliably each open model calls tools.
 
@@ -197,7 +199,6 @@ It assumes one local owner and has no sign-in. To keep it that way, `pnpm dev` a
 
 - Let bots delegate to each other in direct chats with Mastra subagents.
 - Add scheduled routines with Mastra schedules.
-- Let Jev pick the model for each message (fast for simple asks, strong for hard ones). It's shown as "coming soon" in the model sheet.
 - Let you talk to bots from Slack or Discord with Mastra Channels.
 - Add sign-in and multiple users before deploying it anywhere shared.
 - Add voice: speak to a bot and have it read replies aloud.
@@ -209,12 +210,14 @@ It assumes one local owner and has no sign-in. To keep it that way, `pnpm dev` a
 - `src/lib/server/rooms.ts` and `jev.ts`: room routing, catch-up context and hand-offs.
 - `src/lib/server/memory-files.ts`: `MEMORY.md` reads, writes, edits and redaction.
 - `src/lib/server/browserbase.ts`: creates, announces and releases each bot's Browserbase session.
-- `src/lib/server/mock-model.ts`: the scripted model used without a Nebius key.
+- `src/lib/server/mock-model.ts`: the scripted offline model.
 - `src/components/`: the chat interface. `src/lib/client/store.ts` folds server events into state.
 
 ## Contributing
 
-Issues and pull requests are welcome. Describe the workflow a change enables, run `pnpm exec tsc --noEmit` and `pnpm lint`, and say whether you tested it against live services or the mock model.
+Issues and pull requests are welcome. Describe the workflow a change enables, run `pnpm test`, `pnpm exec tsc --noEmit` and `pnpm lint`, and say whether you tested it against live services or the mock model.
+
+The test runner requires Node.js 22.15 or newer. To run the live Ollama test, set `OPENCREWBOT_TEST_OLLAMA=1` and run `pnpm test` with Ollama running and `qwen3:4b` installed. The test uses temporary data.
 
 ## License
 

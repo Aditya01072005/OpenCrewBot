@@ -4,14 +4,14 @@ import clsx from "clsx";
 import { Check } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { api } from "@/lib/client/api";
-import type { Bot, BotInput } from "@/lib/shared/types";
+import { LOCAL_MODEL, MODEL_PROVIDERS, MODEL_TASKS, type Bot, type BotInput, type ModelProvider, type ModelTarget } from "@/lib/shared/types";
 import { useApp } from "./OpenCrewBotApp";
 import { ModelPicker } from "./ModelPicker";
 import { Button, Drawer, Field, Mascot, Segmented, Toggle, inputClass } from "./ui";
 
 export const BOT_COLORS = ["#3b82f6", "#f59e0b", "#ec4899", "#22c55e", "#8b5cf6", "#14b8a6", "#ef4444", "#eab308", "#f4f4f4"];
 
-function blankBot(defaultModel: string): BotInput {
+function blankBot(): BotInput {
   return {
     name: "",
     title: "",
@@ -19,7 +19,8 @@ function blankBot(defaultModel: string): BotInput {
     instructions: "",
     emoji: "",
     color: BOT_COLORS[Math.floor(Math.random() * BOT_COLORS.length)],
-    model: defaultModel,
+    model: LOCAL_MODEL,
+    provider: "ollama",
     tools: { webSearch: true, memory: true, codeMode: false, browser: false, askUser: true },
     approval: "ask",
     pinned: false,
@@ -50,11 +51,44 @@ export function ColorPicker({ value, onChange }: { value: string; onChange: (c: 
   );
 }
 
+export const providerLabels: Record<ModelProvider, string> = {
+  ollama: "Ollama",
+  nebius: "Nebius Token Factory",
+  compatible: "OpenAI-compatible",
+  mock: "Mock (offline)",
+};
+
+function ModelTargetFields({ provider, model, onChange, allowMock }: {
+  provider: ModelProvider;
+  model: string;
+  onChange: (provider: ModelProvider, model: string) => void;
+  allowMock?: boolean;
+}) {
+  const providers = MODEL_PROVIDERS.filter((value) => allowMock || value !== "mock");
+  return (
+    <div className="space-y-2">
+      <Field label="Provider">
+        <select className={inputClass} value={provider} onChange={(event) => {
+          const next = MODEL_PROVIDERS.find((value) => value === event.target.value);
+          if (next) onChange(next, next === "ollama" ? LOCAL_MODEL : next === "nebius" ? "MiniMaxAI/MiniMax-M3" : next === "mock" ? "mock" : "");
+        }}>
+          {providers.map((value) => <option key={value} value={value}>{providerLabels[value]}</option>)}
+        </select>
+      </Field>
+      {provider === "nebius" && <ModelPicker value={model} onChange={(id) => onChange(provider, id)} />}
+      {(provider === "ollama" || provider === "compatible") && (
+        <Field label="Model ID">
+          <input required className={inputClass} value={model} maxLength={200} onChange={(event) => onChange(provider, event.target.value)} />
+        </Field>
+      )}
+    </div>
+  );
+}
+
 /** Create or edit a bot. In edit mode the save bar appears only once something changes. */
 export function BotForm({ bot, onDone }: { bot?: Bot; onDone?: (bot: Bot) => void }) {
   const { state, open, toast } = useApp();
-  const defaultModel = state.models.find((m) => m.id === "MiniMaxAI/MiniMax-M3")?.id ?? state.models[0]?.id ?? "MiniMaxAI/MiniMax-M3";
-  const [initial, setInitial] = useState<BotInput>(() => (bot ? { ...bot } : blankBot(defaultModel)));
+  const [initial, setInitial] = useState<BotInput>(() => (bot ? { ...bot } : blankBot()));
   const [form, setForm] = useState<BotInput>(initial);
   const [saving, setSaving] = useState(false);
   const keys = state.status?.keys;
@@ -147,13 +181,40 @@ export function BotForm({ bot, onDone }: { bot?: Bot; onDone?: (bot: Bot) => voi
           />
         </Field>
 
-        {/* Not a <label>: the picker holds buttons and its own search field. */}
-        <div>
-          <span className="mb-1.5 block text-[12.5px] font-medium text-mute">Model</span>
-          <ModelPicker value={form.model} onChange={(id) => set("model", id)} />
-          <span className="mt-1.5 block text-[12px] leading-snug text-faint">
-            {state.status?.mock ? "Mock mode: replies come from a scripted model until NEBIUS_API_KEY is set." : "Open-source models on Nebius Token Factory."}
-          </span>
+        <div className="space-y-3">
+          <ModelTargetFields provider={form.provider ?? "nebius"} model={form.model} allowMock
+            onChange={(provider, model) => setForm((current) => ({ ...current, provider, model }))} />
+          {state.status?.mock && <p className="text-xs text-warn">Global mock mode overrides these settings.</p>}
+          {form.provider !== "mock" && (
+            <details className="space-y-3">
+              <summary className="cursor-pointer text-sm text-mute">Task routing and fallbacks</summary>
+              {MODEL_TASKS.map((task) => {
+                const target = form.taskModels?.[task];
+                return (
+                  <div key={task} className="space-y-2">
+                    <Toggle label={`${task[0].toUpperCase()}${task.slice(1)} override`} checked={Boolean(target)} onChange={(enabled) => {
+                      const taskModels = { ...form.taskModels };
+                      if (enabled) taskModels[task] = { provider: "ollama", model: LOCAL_MODEL };
+                      else delete taskModels[task];
+                      set("taskModels", taskModels);
+                    }} />
+                    {target && <ModelTargetFields {...target} onChange={(provider, model) =>
+                      set("taskModels", { ...form.taskModels, [task]: { provider, model } as ModelTarget })} />}
+                  </div>
+                );
+              })}
+              {(form.fallbackModels ?? []).map((target, index) => (
+                <div key={index} className="space-y-2 rounded-xl bg-raised p-3">
+                  <p className="text-xs text-mute">Fallback {index + 1}</p>
+                  <ModelTargetFields {...target} onChange={(provider, model) =>
+                    set("fallbackModels", form.fallbackModels?.map((item, i) => i === index ? { provider, model } as ModelTarget : item))} />
+                  <Button size="sm" variant="ghost" onClick={() => set("fallbackModels", form.fallbackModels?.filter((_, i) => i !== index))}>Remove fallback</Button>
+                </div>
+              ))}
+              <Button size="sm" variant="secondary" disabled={(form.fallbackModels?.length ?? 0) >= 3}
+                onClick={() => set("fallbackModels", [...(form.fallbackModels ?? []), { provider: "ollama", model: LOCAL_MODEL }])}>Add fallback</Button>
+            </details>
+          )}
         </div>
 
         <div>

@@ -1,0 +1,33 @@
+import { z } from "zod";
+import { MODEL_PROVIDERS, MODEL_TASKS, type Bot, type ModelProvider, type ModelTask } from "../shared/types";
+
+const modelId = z.string().trim().min(1).max(200);
+const target = z.object({ provider: z.enum(["ollama", "nebius", "compatible"]), model: modelId }).strict();
+export const modelSettings = z.object({
+  provider: z.enum(MODEL_PROVIDERS).optional(),
+  model: modelId.optional(),
+  taskModels: z.partialRecord(z.enum(MODEL_TASKS), target).optional(),
+  fallbackModels: z.array(target).max(3).optional(),
+});
+
+export const globalMock = () => process.env.OPENCREWBOT_MOCK === "1";
+
+export function botProvider(bot: Pick<Bot, "provider" | "model">): ModelProvider {
+  return globalMock() ? "mock" : (bot.provider ?? "nebius");
+}
+
+export function classifyTask(text: string): ModelTask | undefined {
+  if (/^\s*\/json\b|\b(?:return|output|respond with)\s+(?:only\s+)?(?:a\s+)?(?:valid\s+)?JSON\b/i.test(text)) return "structured";
+  if (/\b(?:code|coding|debug|refactor|typescript|python|unit tests?)\b/i.test(text)) return "coding";
+  if (/\b(?:search|research|look up|find sources|verify|fact.check)\b/i.test(text)) return "research";
+}
+
+export function modelPlan(bot: Bot, task?: ModelTask) {
+  const provider = botProvider(bot);
+  if (provider === "mock") return [];
+  const primary = { provider, model: bot.model };
+  const routed = task && bot.taskModels?.[task];
+  const targets = [...(routed ? [routed, primary] : [primary]), ...(bot.fallbackModels ?? [])];
+  return targets.filter((candidate, index) => targets.findIndex((item) =>
+    item.provider === candidate.provider && item.model === candidate.model) === index);
+}

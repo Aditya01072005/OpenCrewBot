@@ -4,7 +4,7 @@ import { ExternalLink, Pencil, X } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { api } from "@/lib/client/api";
 import type { Bot, Room } from "@/lib/shared/types";
-import { BotForm, MemoryEditor } from "./BotForms";
+import { BotForm, MemoryEditor, providerLabels } from "./BotForms";
 import { ModelPicker } from "./ModelPicker";
 import { RoomForm } from "./RoomForms";
 import { useApp, type InspectorTab } from "./OpenCrewBotApp";
@@ -180,8 +180,18 @@ function BotDetails({ bot }: { bot: Bot }) {
       </Card>
       <section>
         <h3 className="mb-1.5 px-1 text-[12.5px] font-medium text-faint">Default model</h3>
-        <ModelPicker value={bot.model} onChange={switchModel} />
-        {state.status?.mock && <p className="mt-1.5 px-1 text-[12px] text-faint">Mock mode: replies use a scripted model until NEBIUS_API_KEY is set.</p>}
+        {(bot.provider ?? "nebius") === "nebius"
+          ? <ModelPicker value={bot.model} onChange={switchModel} />
+          : <p className="px-1 text-sm text-mute">{providerLabels[bot.provider ?? "nebius"]}{bot.provider !== "mock" && ` / ${bot.model}`}</p>}
+          <Button
+            size="sm"
+            variant="ghost"
+            className="mt-2 w-full"
+            onClick={() => setEditing(true)}
+          >
+            Configure provider &amp; model
+          </Button>
+        {state.status?.mock && <p className="mt-1.5 px-1 text-xs text-warn">Global mock mode is active.</p>}
       </section>
       <Card title="Tools">
         {tools.length ? (

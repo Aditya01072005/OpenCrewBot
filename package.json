@@ -7,9 +7,11 @@
     "dev": "next dev -H 127.0.0.1",
     "build": "next build",
     "start": "next start -H 127.0.0.1",
-    "lint": "eslint"
+    "lint": "eslint",
+    "test": "node --import ./tests/source-loader.mjs --test tests/*.test.mjs"
   },
   "dependencies": {
+    "@ai-sdk/openai-compatible": "^2.0.96",
     "@composio/core": "^0.23.0",
     "@composio/mastra": "^0.10.5",
     "@libsql/client": "^0.18.0",

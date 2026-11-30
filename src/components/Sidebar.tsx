@@ -177,7 +177,7 @@ function SidebarFooter() {
   const { state, setPanel } = useApp();
   const status = state.status;
   const missing = status ? Object.values(status.keys).filter((on) => !on).length : 0;
-  const settingsHint = status?.mock ? "Settings · mock mode until NEBIUS_API_KEY is set" : missing ? `Settings · ${missing} key${missing === 1 ? "" : "s"} not set` : "Settings";
+  const settingsHint = status?.mock ? "Settings · global mock mode" : missing ? `Settings · ${missing} key${missing === 1 ? "" : "s"} not set` : "Settings";
   return (
     <div className="flex items-center gap-1 border-t border-line px-3 py-3">
       <a

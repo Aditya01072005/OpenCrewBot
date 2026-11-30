@@ -3,7 +3,8 @@
 // with NEBIUS_API_KEY set, the live Token Factory list decides what's available.
 import type { ModelOption } from "@/lib/shared/types";
 
-export const DEFAULT_MODEL = "MiniMaxAI/MiniMax-M3";
+import { globalMock } from "./model-routing";
+import type { LiveProvider } from "../shared/types";
 
 type Row = [id: string, context: number, tools: boolean, reasoning: boolean, vision: boolean, inPerM: number, outPerM: number];
 
@@ -54,7 +55,7 @@ const LIVE_TTL_MS = 10 * 60 * 1000;
 
 async function fetchLive(): Promise<ModelOption[] | null> {
   const key = process.env.NEBIUS_API_KEY;
-  if (!key) return null;
+  if (!key || globalMock()) return null;
   try {
     const res = await fetch("https://api.tokenfactory.nebius.com/v1/models?verbose=true", {
       headers: { Authorization: `Bearer ${key}` },
@@ -105,6 +106,18 @@ export async function listModels(fresh = false): Promise<ModelOption[]> {
 
 export async function findModel(id: string): Promise<ModelOption | undefined> {
   return (await listModels()).find((m) => m.id === id) ?? staticOptions.find((m) => m.id === id);
+}
+
+export function cachedModel(id: string, provider: LiveProvider): ModelOption | undefined {
+  if (provider === "nebius") {
+    return g.__opencrewbotModels?.options.find((model) => model.id === id) ?? staticOptions.find((model) => model.id === id);
+  }
+  const input = process.env.OPENAI_COMPATIBLE_INPUT_PER_M;
+  const output = process.env.OPENAI_COMPATIBLE_OUTPUT_PER_M;
+  if (provider === "compatible" && input?.trim() && output?.trim() &&
+      [Number(input), Number(output)].every((value) => Number.isFinite(value) && value >= 0)) {
+    return fromRow([id, 0, false, false, false, Number(input), Number(output)]);
+  }
 }
 
 export function costUsd(model: ModelOption | undefined, input: number, output: number): number | null {

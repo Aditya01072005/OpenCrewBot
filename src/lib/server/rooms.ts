@@ -2,6 +2,7 @@
 // hasn't seen, and let a bot hand off to a teammate by @mentioning them.
 import type { Bot, ChatMessage, Room, RouteNote } from "@/lib/shared/types";
 import { listBots, listMessages } from "./db";
+import { botProvider } from "./model-routing";
 import { pickResponders } from "./jev";
 import { runTurn, stopEpochOf } from "./runtime";
 
@@ -69,7 +70,7 @@ async function decideResponders(room: Room, members: Bot[], text: string, histor
   }
   const mentioned = mentionsIn(text, members);
   if (mentioned.length) return { bots: mentioned, route: { by: "mention" } as RouteNote };
-  if (room.responder === "auto") {
+  if (room.responder === "auto" && members.every((bot) => botProvider(bot) !== "mock")) {
     const lines = history.slice(-9, -1).map((m) => `${authorName(m, bots)}: ${messageText(m).slice(0, 300)}`);
     const pick = await pickResponders(room, members, lines, text);
     if (pick) {
@@ -103,6 +104,7 @@ export async function runRoom(room: Room, userMessage: ChatMessage): Promise<voi
       conversationId,
       content: roomPrompt(room, bot, members, catchUp(transcript, bot, bots), note.by === "handoff"),
       route: note,
+      taskText: messageText(userMessage),
     });
     if (!reply || reply.status !== "done" || depth >= MAX_HANDOFF_DEPTH) continue;
     for (const next of mentionsIn(messageText(reply), members)) {

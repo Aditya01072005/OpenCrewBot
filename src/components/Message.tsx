@@ -11,11 +11,12 @@ import type { Bot, ChatMessage, Part, Source } from "@/lib/shared/types";
 import { useApp } from "./OpenCrewBotApp";
 import { BotAvatar, Button, inputClass } from "./ui";
 
-const Markdown = memo(function Markdown({ text }: { text: string }) {
+const Markdown = memo(function Markdown({ text, offline = false }: { text: string; offline?: boolean }) {
   return (
     <div className="prose-chat text-[15px]">
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
+        disallowedElements={offline ? ["img"] : undefined}
         components={{
           a: ({ href, children }) => (
             <a href={href} target="_blank" rel="noopener noreferrer">
@@ -238,12 +239,14 @@ function routeLabel(message: ChatMessage): string | null {
 }
 
 export function MessageItem({ message, bot, showAuthor }: { message: ChatMessage; bot?: Bot; showAuthor: boolean }) {
+  const { state } = useApp();
+  const offline = Boolean(state.status?.mock || message.provider === "mock" || message.model === "mock");
   if (message.role === "user") {
     const text = message.parts.map((p) => (p.kind === "text" ? p.text : "")).join("");
     return (
       <div className="group flex flex-col items-end">
         <div className="bubble-user max-w-[min(620px,80%)] rounded-[22px] bg-accent px-4 py-2.5 text-accent-ink">
-          <Markdown text={text} />
+          <Markdown text={text} offline={offline} />
         </div>
         <span className="mt-1 h-4 pr-2 text-[11.5px] text-faint opacity-0 transition-opacity group-hover:opacity-100">{timeLabel(message.createdAt)}</span>
       </div>
@@ -297,7 +300,7 @@ export function MessageItem({ message, bot, showAuthor }: { message: ChatMessage
             <div key={b} className="w-fit max-w-full min-w-0 space-y-2.5 rounded-[22px] bg-raised px-4 py-3">
               {block.parts.map(({ part, index }) =>
                 part.kind === "text" ? (
-                  <Markdown key={index} text={part.text} />
+                  <Markdown key={index} text={part.text} offline={offline} />
                 ) : part.kind === "reasoning" ? (
                   <Reasoning key={index} text={part.text} live={streaming && index === lastIndex} />
                 ) : null,
@@ -324,9 +327,12 @@ export function MessageItem({ message, bot, showAuthor }: { message: ChatMessage
         {message.status === "stopped" && !message.error && <p className="px-2 text-[13px] text-faint">Stopped.</p>}
         {uniqueSources.length > 0 && !streaming && <SourceList sources={uniqueSources} />}
       </div>
-      <div className="mt-1 flex h-4 flex-wrap gap-x-2 pl-2 text-[11.5px] text-faint opacity-0 transition-opacity group-hover:opacity-100">
+      <div className="mt-1 flex min-h-4 flex-wrap gap-x-2 gap-y-1 pl-2 text-[11.5px] text-faint">
         <span>{timeLabel(message.createdAt)}</span>
-        {message.model && !streaming && <span>{message.model === "mock" ? "mock model" : message.model.split("/").pop()}</span>}
+        {message.model && <span title={message.inference?.map((attempt) =>
+          `${attempt.provider}/${attempt.model} ? ${attempt.status} ? ${attempt.latencyMs} ms`).join("\n")}>{message.provider === "mock" || message.model === "mock"
+          ? "Mock (offline)" : `Live ? ${message.provider ?? "nebius"} / ${message.model}`}</span>}
+        {message.usage?.latencyMs !== undefined && <span title="Reply elapsed time">{(message.usage.latencyMs / 1000).toFixed(1)}s</span>}
         {message.usage && (message.usage.input > 0 || message.usage.output > 0) && (
           <span title={`${message.usage.input} in · ${message.usage.output} out`}>{formatTokens(message.usage.input + message.usage.output)} tokens</span>
         )}

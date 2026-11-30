@@ -61,15 +61,15 @@ export interface BotToolset {
   capabilities: string[];
 }
 
-export function buildTools(bot: Bot): BotToolset {
+export function buildTools(bot: Bot, mock = false): BotToolset {
   const tools: ToolsInput = {};
   const instructions: string[] = [];
   const capabilities: string[] = [];
 
-  if (bot.tools.webSearch && keys.tavily()) {
+  if (!mock && bot.tools.webSearch && keys.tavily()) {
     Object.assign(tools, webTools());
     capabilities.push("Search the web (web_search), read pages (read_page) and crawl sites (crawl_site). Cite the URLs you used.");
-  } else if (bot.tools.webSearch) {
+  } else if (!mock && bot.tools.webSearch) {
     capabilities.push("Web search is switched on for you, but no Tavily key is set yet, so you can't search right now. Say so if asked.");
   }
   if (bot.tools.memory) {
@@ -86,11 +86,11 @@ export function buildTools(bot: Bot): BotToolset {
       `Run TypeScript with ${CODE_MODE_TOOL} when a question needs several tool calls, filtering, or exact arithmetic; call the other tools from inside it with Promise.all.`,
     );
   }
-  if (bot.tools.browser && keys.browserbase()) {
+  if (!mock && bot.tools.browser && keys.browserbase()) {
     capabilities.push(
       "Drive a real cloud browser with the browser_* tools for pages that need clicks, forms or JavaScript. Start with browser_goto, then browser_snapshot to get element refs. The person can watch you live. Prefer read_page for plain reading; it's faster.",
     );
-  } else if (bot.tools.browser) {
+  } else if (!mock && bot.tools.browser) {
     capabilities.push("The browser is switched on for you, but no Browserbase key is set yet, so browsing will fail. Say so if asked.");
   }
   return { tools, instructions, capabilities };

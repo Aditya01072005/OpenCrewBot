@@ -50,6 +50,10 @@ export function proxy(request: NextRequest) {
     if (originHost !== host) return forbidden("cross-origin request.");
   }
 
+  if (process.env.OPENCREWBOT_MOCK === "1" &&
+      /^\/api\/connections\/(?:composio\/|mcp\/[^/]+\/test$)/.test(request.nextUrl.pathname)) {
+    return forbidden("External connections are disabled in mock mode.");
+  }
   return NextResponse.next();
 }
 

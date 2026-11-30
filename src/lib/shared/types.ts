@@ -2,6 +2,17 @@
 
 export type ApprovalMode = "ask" | "full";
 
+export const MODEL_PROVIDERS = ["ollama", "nebius", "compatible", "mock"] as const;
+export type ModelProvider = (typeof MODEL_PROVIDERS)[number];
+export type LiveProvider = Exclude<ModelProvider, "mock">;
+export interface ModelTarget {
+  provider: LiveProvider;
+  model: string;
+}
+export const MODEL_TASKS = ["research", "coding", "structured"] as const;
+export type ModelTask = (typeof MODEL_TASKS)[number];
+export const LOCAL_MODEL = "qwen3:4b";
+
 export interface BotTools {
   /** Tavily search, extract and crawl. */
   webSearch: boolean;
@@ -26,6 +37,9 @@ export interface Bot {
   emoji: string;
   color: string;
   model: string;
+  provider?: ModelProvider;
+  taskModels?: Partial<Record<ModelTask, ModelTarget>>;
+  fallbackModels?: ModelTarget[];
   tools: BotTools;
   /** Connection ids this bot may use: `composio:<toolkit>` or `mcp:<serverId>`. */
   connections: string[];
@@ -99,7 +113,10 @@ export interface ChatMessage {
   status: MessageStatus;
   parts: Part[];
   model?: string;
-  usage?: { input: number; output: number; costUsd: number | null };
+  provider?: ModelProvider;
+  modelTask?: ModelTask;
+  usage?: { input: number; output: number; costUsd: number | null; latencyMs?: number };
+  inference?: (ModelTarget & { input?: number; output?: number; latencyMs: number; costUsd: number | null; status: "ok" | "error" })[];
   route?: RouteNote;
   error?: string;
 }

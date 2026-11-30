@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, renameSync } from "node:fs";
 import { resolve } from "node:path";
+import { globalMock } from "./model-routing";
 import type { AppStatus } from "@/lib/shared/types";
 
 // The data folder is chosen at runtime, so keep the bundler from tracing it.
@@ -26,8 +27,7 @@ export const keys = {
   composio: () => Boolean(process.env.COMPOSIO_API_KEY),
 };
 
-/** Without a Nebius key, bots run on a scripted local model so the UI still works. */
-export const isMock = () => !keys.nebius();
+export const isMock = globalMock;
 
 export function appStatus(): AppStatus {
   return {
