@@ -136,8 +136,8 @@ async function buildRuntime(bot: Bot, toolsBlocked: boolean): Promise<BotRuntime
     : await buildConnectorTools(bot, `bot-${bot.id}-${Date.now()}`);
   const readOnlyTool = (name: string) => connectors?.github.has(name) ||
     (isComposioRead(name) && connectors?.sources.has(name));
-  const policy = (target: Bot, name: string) => target.approval === "readonly" && bot.approval === "readonly" && readOnlyTool(name)
-    ? "allow" : toolPolicy(target, name);
+  const policy = (target: Bot, name: string, taskRun?: TaskRun) => target.approval === "readonly" && bot.approval === "readonly" && readOnlyTool(name)
+    ? "allow" : requireTaskApproval(toolPolicy(target, name), toolCategory(name), taskRun);
   const check: ToolCheck = async (name, args, context) => {
     const turnKey = context?.requestContext?.get("opencrewbotTurn");
     const folder = typeof turnKey === "string" ? state.folders.get(turnKey) : undefined;
@@ -158,7 +158,7 @@ async function buildRuntime(bot: Bot, toolsBlocked: boolean): Promise<BotRuntime
     // Check the policy before making connector authorization calls and again after they return.
     const authorize = async () => {
       const latest = await currentTurnBot(folder);
-      if (!latest || !await folder.permitsTool(name) || !active() || policy(latest, name) === "deny" ||
+      if (!latest || !await folder.permitsTool(name) || !active() || policy(latest, name, folder.taskRun) === "deny" ||
         // Code Mode forwards the request context without an agent tool-call context.
         (!context?.agent && latest.tools?.codeMode !== true) ||
         sources?.some((id) => !latest.connections.includes(id))) {
@@ -174,7 +174,7 @@ async function buildRuntime(bot: Bot, toolsBlocked: boolean): Promise<BotRuntime
     }
     if (name.startsWith("browser_") && !keys.browserbase()) throw new Error("The browser integration is unavailable.");
     const approved = folder.consumeApproval(context?.agent?.toolCallId, name, latest);
-    if (policy(latest, name) === "ask" && !approved) throw new Error("This tool call requires approval.");
+    if (policy(latest, name, folder.taskRun) === "ask" && !approved) throw new Error("This tool call requires approval.");
     return folder.taskRun?.beforeTool(name);
   };
   const builtIn = toolsBlocked ? { tools: {}, capabilities: [], instructions: [] } : buildTools(bot, mock, check, (context) => {
@@ -259,7 +259,7 @@ async function buildRuntime(bot: Bot, toolsBlocked: boolean): Promise<BotRuntime
         }
         const user = taskRun?.toolsBlocked ? prompt.findLast((message) => message.role === "user") : undefined;
         let tools = skillSignature(liveSkills) === skillSignature(folder.skills) ? options.tools?.filter((tool) =>
-          tool.type === "function" && folder.permitsToolName(tool.name) && policy(latest, tool.name) !== "deny") : undefined;
+          tool.type === "function" && folder.permitsToolName(tool.name) && policy(latest, tool.name, taskRun) !== "deny") : undefined;
         const requireGitHub = folder.githubRequired && !folder.githubEvidence;
         const explicitCommit = requireGitHub ? folder.githubCommit : undefined;
         if (requireGitHub) {
@@ -363,7 +363,8 @@ async function runtimeFor(bot: Bot, toolsBlocked: boolean): Promise<BotRuntime> 
   return runtime;
 }
 
-async function sessionFor(bot: Bot, conversationId: ConversationId, toolsBlocked = false): Promise<Session> {
+async function sessionFor(bot: Bot, conversationId: ConversationId, taskRun?: TaskRun): Promise<Session> {
+  const toolsBlocked = taskRun?.toolsBlocked ?? false;
   const runtime = await runtimeFor(bot, toolsBlocked);
   const generation = await conversationGeneration(conversationId);
   const threadId = `${conversationId}:${bot.id}:${generation}`;
@@ -372,7 +373,9 @@ async function sessionFor(bot: Bot, conversationId: ConversationId, toolsBlocked
   if (cached && cached.thread.getId() === threadId) return cached;
   const session = await runtime.controller.createSession({ resourceId: OWNER_ID, scope: conversationId, threadId });
   for (const category of ["read", "edit", "other", "mcp", "execute"] as const) {
-    await session.permissions.setForCategory({ category, policy: toolsBlocked ? "deny" : categoryPolicy(bot.approval, category) });
+    await session.permissions.setForCategory({
+      category, policy: toolsBlocked ? "deny" : requireTaskApproval(categoryPolicy(bot.approval, category), category, taskRun),
+    });
   }
   state.sessions.set(k, session);
   return session;
@@ -708,11 +711,16 @@ interface TaskRun {
   messageId: string;
   signal: AbortSignal;
   toolsBlocked: boolean;
+  requireApproval?: boolean;
   outputBudget: number;
   phase: (phase: TaskPhase) => void;
   beforeInference?: () => void;
   waiting: (waiting: boolean) => void;
   beforeTool: (name: string) => Promise<void | ((outcome: "returned" | "error") => Promise<void>)>;
+}
+
+function requireTaskApproval(policy: ReturnType<typeof categoryPolicy>, category: ReturnType<typeof toolCategory>, taskRun?: TaskRun) {
+  return taskRun?.requireApproval && category !== "read" && policy === "allow" ? "ask" : policy;
 }
 
 /** Queue one turn for one bot in one conversation and resolve with its reply,
@@ -752,7 +760,7 @@ async function executeTurn({ bot, conversationId, content, taskText, route, task
   let unsubscribe: (() => void) | undefined;
   try {
     if (folder.composioRead && botProvider(latest) === "mock") throw new Error("Connected reads are unavailable in mock mode.");
-    const session = await sessionFor(latest, conversationId, taskRun?.toolsBlocked);
+    const session = await sessionFor(latest, conversationId, taskRun);
     if (taskRun?.signal.aborted || stopEpochOf(conversationId) !== epoch) {
       await folder.finish("stopped");
       return folder.message;

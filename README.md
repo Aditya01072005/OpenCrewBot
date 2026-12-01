@@ -163,6 +163,14 @@ Select **Mock (offline)** on a bot to try `remember that I like short answers` a
 
 Use `/json` to request a JSON object, for example `/json Return an object with a summary field`. The app buffers and validates JSON before displaying it. Structured turns skip tools. Normal turns stream text and retain their tool settings. Ollama requests ask Qwen3 for a direct answer, discard its separate thinking stream, and give thinking plus output a 1,536-token budget.
 
+## Scheduled workflows
+
+Open **Schedules** in the sidebar, choose a bot, and enter the task instructions and start time. Daily and weekly schedules follow the local clock. Intervals run every 15 to 43,200 elapsed minutes, depending on the value you enter. New schedules use the IANA timezone from `OPENCREWBOT_TIMEZONE` and fall back to UTC when the setting is missing or invalid. Each schedule keeps its timezone. During a daylight saving transition, a skipped time moves forward by the gap and a repeated time uses its earlier occurrence.
+
+The server checks for due schedules every 15 seconds and queues them as durable tasks. After downtime it can queue one overdue run per schedule, then advances to the next future occurrence. An occurrence that falls during an active run is skipped. Pause stops automatic queueing. Resume skips occurrences missed during the pause. **Run now** also works while paused and leaves the automatic schedule in place.
+
+Open **History** and select a run to review its output, take action on approval requests, or cancel it in **Tasks**. Scheduled writes and other non-read actions require approval even for bots with Full access. Deleting a schedule preserves its existing tasks and execution records.
+
 ## Data and privacy
 
 Bots, rooms and the chat transcript are stored in SQLite at `data/opencrewbot.db`. Mastra keeps each bot's model-side thread history in `data/mastra.db`. Each bot's memory is `data/workspaces/<botId>/MEMORY.md`. Nothing leaves your machine except calls to the services you configure:

@@ -13,6 +13,7 @@ import type {
   RoomInput,
 } from "@/lib/shared/types";
 import type { Task, TaskDetail } from "@/lib/shared/tasks";
+import type { Schedule, ScheduleInput, ScheduleRun, ScheduleSummary } from "@/lib/shared/schedules";
 import type { ChiefDetail, ChiefPlan } from "@/lib/shared/chief";
 import type { MemoryEntry, MemoryKind, MemoryScope, Skill, SkillInput } from "@/lib/shared/knowledge";
 
@@ -40,6 +41,13 @@ export interface Bootstrap {
 }
 
 export const api = {
+  schedules: () => call<{ schedules: ScheduleSummary[]; timezone: string }>("/api/schedules"),
+  scheduleHistory: (id: string, before?: string) => call<{ history: ScheduleRun[] }>(
+    `/api/schedules/${encodeURIComponent(id)}${before ? `?before=${encodeURIComponent(before)}` : ""}`),
+  saveSchedule: (input: ScheduleInput, id?: string) => call<{ schedule: Schedule }>(
+    id ? `/api/schedules/${encodeURIComponent(id)}` : "/api/schedules", { method: id ? "PUT" : "POST", json: input }),
+  controlSchedule: (id: string, action: "pause" | "resume" | "run-now" | "delete") => call(
+    `/api/schedules/${encodeURIComponent(id)}`, action === "delete" ? { method: "DELETE" } : { method: "PATCH", json: { action } }),
   memoryEntries: (scope: MemoryScope, q: string, page: number) =>
     call<{ entries: MemoryEntry[]; more: boolean }>(`/api/memory?${new URLSearchParams({ ...scope, q, page: String(page) })}`),
   putMemoryEntry: (scope: MemoryScope, note: { kind: MemoryKind; content: string }, id?: string) =>

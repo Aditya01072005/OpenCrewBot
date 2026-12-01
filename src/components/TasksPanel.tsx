@@ -13,12 +13,12 @@ const labels: Record<TaskStatus, string> = {
   completed: "Completed", failed: "Failed", cancelled: "Cancelled", interrupted: "Interrupted",
 };
 
-export function TasksPanel({ onClose }: { onClose: () => void }) {
+export function TasksPanel({ onClose, taskId }: { onClose: () => void; taskId?: string }) {
   const { state, toast } = useApp();
   const [botId, setBotId] = useState("");
   const [prompt, setPrompt] = useState("");
   const [tasks, setTasks] = useState<Task[]>();
-  const [selected, setSelected] = useState("");
+  const [selected, setSelected] = useState(taskId ?? "");
   const [detail, setDetail] = useState<TaskDetail>();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);

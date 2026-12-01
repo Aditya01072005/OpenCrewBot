@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import type { InStatement } from "@libsql/client";
 import type { ChatMessage } from "../shared/types";
 import type { Task, TaskDetail, TaskPhase, TaskStatus } from "../shared/tasks";
 import { db, getBot, listMessages } from "./db";
@@ -25,9 +26,14 @@ function transition(task: Task, status: TaskStatus, detail?: string): Task {
   };
 }
 
-async function change(id: string, update: (task: Task) => Task | undefined, executingPlanId?: string, message?: ChatMessage | null): Promise<Task | null> {
+async function change(id: string, update: (task: Task) => Task | undefined, executingPlanId?: string, message?: ChatMessage | null, resuming = false): Promise<Task | null> {
   const client = await db();
-  const guard = executingPlanId ? " AND EXISTS (SELECT 1 FROM chief_plans WHERE id = ? AND status = 'executing')" : "";
+  const guard = resuming ? ` AND NOT EXISTS (
+    SELECT 1 FROM schedule_runs AS own
+    JOIN schedule_runs AS other ON other.schedule_id = own.schedule_id AND other.task_id <> own.task_id
+    JOIN tasks AS running ON running.id = other.task_id
+    WHERE own.task_id = tasks.id AND running.status IN (${scheduleActiveStatuses})
+  )` : executingPlanId ? " AND EXISTS (SELECT 1 FROM chief_plans WHERE id = ? AND status = 'executing')" : "";
   const guardArgs = executingPlanId ? [executingPlanId] : [];
   // Compare and swap the task snapshot, checkpoints and history together.
   for (;;) {
@@ -73,7 +79,6 @@ export async function createTask(
 ): Promise<Task | null> {
   const botId = input?.botId;
   const prompt = typeof input?.prompt === "string" ? input.prompt.trim() : "";
-  const routingText = delegation?.routingText ?? prompt;
   const maxAttempts = input?.maxAttempts === undefined ? 3 : input.maxAttempts;
   if (delegation) {
     const existing = await getTask(delegation.taskId);
@@ -84,7 +89,22 @@ export async function createTask(
   if (typeof maxAttempts !== "number" || !Number.isInteger(maxAttempts) || maxAttempts < 1 || maxAttempts > 5) {
     throw new InputError("Maximum attempts must be between 1 and 5.");
   }
+  const task = queuedTask(botId, prompt, maxAttempts, delegation);
+  const inserted = await (await db()).execute(taskInsert(task, delegation ? {
+    sql: "FROM chief_plans WHERE id = ? AND status = 'executing' ON CONFLICT(id) DO NOTHING",
+    args: [delegation.planId],
+  } : undefined));
+  if (!inserted.rowsAffected) return (await getTask(task.id))?.task ?? null;
+  startTask(task.id);
+  return task;
+}
+
+export const scheduleActiveStatuses = "'queued', 'running', 'awaiting-approval', 'interrupted'";
+
+export function queuedTask(botId: string, prompt: string, maxAttempts = 3,
+  delegation?: { taskId: string; planId: string; routingText: string; toolFree?: boolean; handoffs?: Task["handoffs"] }): Task {
   const at = now();
+  const routingText = delegation?.routingText ?? prompt;
   const task: Task = {
     id: delegation?.taskId ?? randomUUID(), planId: delegation?.planId, routingText: delegation?.routingText,
     handoffs: delegation?.handoffs,
@@ -93,16 +113,15 @@ export async function createTask(
     status: "queued", progress: 0, createdAt: at, updatedAt: at,
     attempts: 0, attemptsSinceResume: 0, toolsBlocked: false, actions: [], history: [{ at, status: "queued" }],
   };
-  const args = [task.id, task.status, at, JSON.stringify(task)];
-  const inserted = await (await db()).execute({
-    sql: delegation ? `INSERT INTO tasks (id, status, updated_at, data)
-      SELECT ?, ?, ?, ? FROM chief_plans WHERE id = ? AND status = 'executing'
-      ON CONFLICT(id) DO NOTHING` : "INSERT INTO tasks (id, status, updated_at, data) VALUES (?, ?, ?, ?)",
-    args: delegation ? [...args, delegation.planId] : args,
-  });
-  if (!inserted.rowsAffected) return (await getTask(task.id))?.task ?? null;
-  startTask(task.id);
   return task;
+}
+
+export function taskInsert(task: Task, guard?: { sql: string; args: string[] }): InStatement {
+  const args = [task.id, task.status, task.createdAt, JSON.stringify(task)];
+  return {
+    sql: `INSERT INTO tasks (id, status, updated_at, data) SELECT ?, ?, ?, ? ${guard?.sql ?? ""}`,
+    args: [...args, ...(guard?.args ?? [])],
+  };
 }
 
 export async function cancelTask(id: string): Promise<Task> {
@@ -121,13 +140,13 @@ export async function resumeTask(id: string): Promise<Task> {
     const toolsBlocked = task.actions.length > 0;
     return transition({ ...task, attemptsSinceResume: 0, toolsBlocked, error: undefined }, "queued",
       toolsBlocked ? "Resumed with tools disabled to avoid repeating earlier actions." : "Resumed by user.");
-  });
+  }, undefined, undefined, true);
   if (!task) throw new InputError("This task cannot be resumed.");
   startTask(id);
   return task;
 }
 
-function startTask(id: string) {
+export function startTask(id: string) {
   if (runs.has(id)) return;
   const controller = new AbortController();
   runs.set(id, controller);
@@ -185,6 +204,7 @@ async function executeTask(id: string, signal: AbortSignal) {
         bot, conversationId, content, taskText: task.routingText ?? task.prompt,
         taskRun: {
           messageId, signal, toolsBlocked: task.toolsBlocked || task.toolFree === true,
+          requireApproval: Boolean(task.scheduleId),
           outputBudget: task.planId ? (task.toolFree ? 512 : 768) : 1024,
           phase: (phase) => {
             if (phase === lastPhase) return;

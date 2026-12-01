@@ -16,6 +16,7 @@ import { roomConversationId, runRoom } from "./rooms";
 import { isApprovalMode } from "./tool-permissions";
 import { recoverTasks, startQueuedTasks } from "./tasks";
 import { startChiefWorker } from "./chief";
+import { startScheduler } from "./schedules";
 import { botIdentity, prepareBot, uniqueHandle } from "./bots";
 
 export { InputError };
@@ -32,6 +33,7 @@ export function boot(): Promise<void> {
     await seed();
     await startQueuedTasks();
     startChiefWorker();
+    await startScheduler();
   })();
   return g.__opencrewbotBoot;
 }

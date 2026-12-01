@@ -26,6 +26,8 @@ test("approval and execution permissions with mocked Ollama, MCP, Composio and b
   const { toolCategory } = await import("../src/lib/server/tool-permissions.ts");
   const { subscribe } = await import("../src/lib/server/bus.ts");
   const { submitChiefPlan, getChiefPlan } = await import("../src/lib/server/chief.ts");
+  const { controlSchedule, writeSchedule } = await import("../src/lib/server/schedules.ts");
+  const { getTask } = await import("../src/lib/server/tasks.ts");
 
   const mcp = await addServer({ name: "Mock", url: "https://mcp.test", token: "mock-secret-token" });
   const mcpName = `mcp_${mcp.id}_get_records`;
@@ -142,6 +144,21 @@ test("approval and execution permissions with mocked Ollama, MCP, Composio and b
   assert.doesNotMatch(readMemory(bot.id), /private-(direct|nested)-note/);
 
   bot = await updateBot(bot.id, { approval: "full" });
+  const scheduledPrompt = "Run an external MCP action on this schedule";
+  planned.set(scheduledPrompt, { name: mcpName, args: { secret: "scheduled-test-argument" } });
+  const schedule = await writeSchedule({ botId: bot.id, kind: "daily", startsAt: "2020-01-01T10:00", prompt: scheduledPrompt });
+  const { taskId } = await controlSchedule(schedule.id, "run-now");
+  let scheduled;
+  for (let attempt = 0; attempt < 200; attempt++) {
+    scheduled = await getTask(taskId);
+    if (scheduled.task.status === "awaiting-approval") break;
+    await delay(25);
+  }
+  assert.equal(scheduled.task.status, "awaiting-approval");
+  assert.deepEqual(scheduled.task.actions, []);
+  assert.equal(executions.length, 1);
+  const scheduledGate = scheduled.message.parts.find((part) => part.status === "awaiting-approval");
+  await respondToApproval(scheduled.task.conversationId, bot.id, scheduledGate.toolCallId, false);
   await start("Turn off the browser after tools are advertised", "browser_tabs", { secret: "never execute" }, async () => {
     bot = await updateBot(bot.id, { tools: { ...bot.tools, browser: false } });
   });
