@@ -85,7 +85,7 @@ export async function expireInterruptedApprovals(): Promise<void> {
       (request_id, event, created_at, conversation_id, bot_id, message_id, tool_category)
       SELECT request_id, 'expired', ?, conversation_id, bot_id, message_id, tool_category
       FROM approval_audit AS pending
-      WHERE event = 'requested' AND NOT EXISTS (
+      WHERE event = 'requested' AND tool_category <> 'agent-creation' AND NOT EXISTS (
         SELECT 1 FROM approval_audit AS resolved
         WHERE resolved.request_id = pending.request_id AND resolved.event <> 'requested'
       )`,

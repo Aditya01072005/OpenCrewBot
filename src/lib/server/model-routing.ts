@@ -12,6 +12,16 @@ export const modelSettings = z.object({
 
 export const globalMock = () => process.env.OPENCREWBOT_MOCK === "1";
 
+export function isQwen3(model: string): boolean {
+  return /(?:^|[/:_-])qwen3(?:[:_.-]|$)/i.test(model);
+}
+
+export function reasoningOverride(text: string): boolean | undefined {
+  const command = text.match(/^\s*\/(think|no_think)(?=\s|$)|(?:^|\n)\s*\/(think|no_think)\s*$/i);
+  const value = command?.[1] ?? command?.[2];
+  return value === undefined ? undefined : value.toLowerCase() === "think";
+}
+
 export function botProvider(bot: Pick<Bot, "provider" | "model">): ModelProvider {
   return globalMock() ? "mock" : (bot.provider ?? "nebius");
 }

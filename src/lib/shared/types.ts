@@ -33,6 +33,8 @@ export interface Bot {
   handle: string;
   title: string;
   description: string;
+  capabilities?: string[];
+  provisioning?: { nameKey: string; specialtyKey: string };
   instructions: string;
   emoji: string;
   color: string;
@@ -48,7 +50,7 @@ export interface Bot {
   createdAt: string;
 }
 
-export type BotInput = Omit<Bot, "id" | "createdAt" | "handle" | "connections"> & { handle?: string; connections?: string[] };
+export type BotInput = Omit<Bot, "id" | "createdAt" | "handle" | "connections" | "provisioning"> & { handle?: string; connections?: string[] };
 
 export type RoomResponder = "auto" | "lead" | "everyone";
 
@@ -102,6 +104,9 @@ export type MessageStatus = "streaming" | "done" | "error" | "stopped";
 export interface RouteNote {
   by: "mention" | "jev" | "lead" | "everyone" | "handoff";
   confidence?: number;
+  fromBotId?: string;
+  sourceMessageId?: string;
+  objectiveMessageId?: string;
 }
 
 export interface ChatMessage {

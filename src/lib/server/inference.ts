@@ -3,6 +3,8 @@ import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import { ModelRouterLanguageModel } from "@mastra/core/llm";
 import { z } from "zod";
 import type { ModelTarget } from "../shared/types";
+import { isQwen3 } from "./model-routing";
+import { cleanQwenValue, QwenAnswer, qwenAnswerSchema } from "./qwen-answer";
 
 type Options = Parameters<ModelRouterLanguageModel["doStream"]>[0];
 type Result = Awaited<ReturnType<ModelRouterLanguageModel["doStream"]>>;
@@ -106,12 +108,19 @@ async function* lines(body: ReadableStream<Uint8Array>) {
 }
 
 async function* ollama(model: string, options: Options): AsyncGenerator<Part> {
-  const tools = options.tools?.flatMap((tool) => tool.type === "function" ? [{
+  const forceFrame = options.providerOptions?.opencrewbot?.forceAnswerFrame === true;
+  const tools = !forceFrame && options.toolChoice?.type !== "none" ? options.tools?.flatMap((tool) => tool.type === "function" ? [{
     type: "function", function: { name: tool.name, description: tool.description, parameters: tool.inputSchema },
-  }] : []);
-  const qwen = /(?:^|[/:_-])qwen3(?:[:_.-]|$)/i.test(model);
-  const think = options.providerOptions?.opencrewbot?.think;
+  }] : []) : undefined;
+  const qwen = isQwen3(model);
+  const think = options.providerOptions?.opencrewbot?.think === true;
+  const framed = qwen && options.responseFormat?.type !== "json" ? new QwenAnswer() : undefined;
   const messages = ollamaMessages(options.prompt);
+  if (framed) {
+    const instruction = 'When a tool is needed, call it normally. Otherwise return only JSON with one "answer" string containing the final reply. Omit reasoning and thinking tags.';
+    if (messages[0]?.role === "system") messages[0].content = `${messages[0].content}\n${instruction}`;
+    else messages.unshift({ role: "system", content: instruction });
+  }
   if (qwen) {
     const lastUser = messages.findLast((message) => message.role === "user");
     if (lastUser && think !== true) lastUser.content = `${lastUser.content}\n/no_think`;
@@ -126,10 +135,13 @@ async function* ollama(model: string, options: Options): AsyncGenerator<Part> {
       model,
       stream: true,
       messages,
-      ...(tools?.length && options.toolChoice?.type !== "none" ? { tools } : {}),
-      ...(options.responseFormat?.type === "json" ? { format: options.responseFormat.schema ?? "json" } : {}),
+      ...(tools?.length ? { tools } : {}),
+      // Ollama's grammar can suppress native tool calls. Use it on answer-only
+      // requests, including recovery from an unframed response with no tool call.
+      ...(framed && !tools?.length ? { format: qwenAnswerSchema }
+        : options.responseFormat?.type === "json" ? { format: options.responseFormat.schema ?? "json" } : {}),
       // Keep thinking separate on Qwen unless the caller requests a direct response.
-      ...(qwen || think === false ? { think: think === true } : {}),
+      ...(qwen || options.providerOptions?.opencrewbot?.think === false ? { think } : {}),
       options: {
         num_predict: Math.min(options.maxOutputTokens ?? 2048, qwen ? 1536 : 2048),
         temperature: options.temperature ?? (qwen ? 0.1 : undefined),
@@ -145,17 +157,24 @@ async function* ollama(model: string, options: Options): AsyncGenerator<Part> {
   for await (const line of lines(response.body)) {
     const chunk = ollamaChunk.parse(JSON.parse(line));
     if (chunk.error) throw new InferenceFailure("Ollama reported an inference error. Check its server log.");
-    if (chunk.message?.content) {
+    // Ollama's separate message.thinking is intentionally excluded by the schema.
+    const content = chunk.message?.content;
+    const answer = content && (framed ? framed.push(content) : content);
+    if (answer) {
       if (!text) yield { type: "text-start", id: "answer" };
       text = true;
-      yield { type: "text-delta", id: "answer", delta: chunk.message.content };
+      yield { type: "text-delta", id: "answer", delta: answer };
     }
     for (const call of chunk.message?.tool_calls ?? []) {
+      if (forceFrame) throw new InferenceFailure("Unexpected tool call during answer-only recovery.");
       calls.push({
         type: "tool-call", toolCallId: randomUUID(), toolName: call.function.name, input: JSON.stringify(call.function.arguments),
       });
     }
     if (chunk.done) {
+      if (framed && (text || calls.length === 0) && !framed.complete()) {
+        throw new UnframedAnswer("Qwen did not return a complete framed answer.");
+      }
       if (!text && calls.length === 0) throw new InferenceFailure("Ollama returned no answer or tool call.");
       if (text) yield { type: "text-end", id: "answer" };
       yield* calls;
@@ -172,6 +191,7 @@ async function* ollama(model: string, options: Options): AsyncGenerator<Part> {
 }
 
 class InferenceFailure extends Error {}
+class UnframedAnswer extends InferenceFailure {}
 
 class RequestFailure extends InferenceFailure {
   readonly status: number;
@@ -255,6 +275,7 @@ export function routedModel(
     yield { type: "stream-start", warnings: [] };
     let lastError = "";
     for (const target of plan) {
+      let forceAnswerFrame = false;
       for (let attempt = 0; attempt <= retries; attempt++) {
         const started = performance.now();
         const withTimeout = () => options.abortSignal
@@ -279,6 +300,9 @@ export function routedModel(
           let complete = false;
           const envelope = !structured && target.provider === "ollama" && options.providerOptions?.opencrewbot?.answerEnvelope === true;
           const request: Options = { ...options, abortSignal: signal };
+          if (forceAnswerFrame) request.providerOptions = {
+            ...options.providerOptions, opencrewbot: { ...options.providerOptions?.opencrewbot, forceAnswerFrame },
+          };
           if (structured || envelope) {
             request.tools = undefined;
             request.toolChoice = undefined;
@@ -296,6 +320,7 @@ export function routedModel(
               : [{ role: "system", content: instruction }, ...options.prompt];
           }
           for await (const part of invoke(target, request)) {
+            if (isQwen3(target.model) && part.type.startsWith("reasoning-")) continue;
             if (firstOutputMs === undefined && (part.type === "text-delta" || part.type === "tool-call")) {
               firstOutputMs = Math.round(performance.now() - requestStarted);
               if (part.type === "text-delta") onPhase?.("receiving-output");
@@ -312,7 +337,8 @@ export function routedModel(
               if (structured || envelope) {
                 let text: string;
                 try {
-                  const value: unknown = JSON.parse(json);
+                  const parsed: unknown = JSON.parse(json);
+                  const value = isQwen3(target.model) ? cleanQwenValue(parsed) : parsed;
                   text = envelope ? answerEnvelope.parse(value).answer : JSON.stringify(jsonObject.parse(value), null, 2);
                 } catch { throw new InferenceFailure("The model returned invalid JSON."); }
                 yield { type: "text-start", id: "json" };
@@ -351,6 +377,7 @@ export function routedModel(
           report({ ...target, ...usage, queueMs, firstOutputMs, latencyMs: Math.round(performance.now() - started), status: "error", error: lastError });
           options.abortSignal?.throwIfAborted();
           if (committed) throw new Error(`${target.provider}/${target.model} failed after streaming began. ${lastError}`);
+          if (error instanceof UnframedAnswer) forceAnswerFrame = true;
           if (status && status < 500 && ![408, 429].includes(status)) break;
         } finally {
           release?.();

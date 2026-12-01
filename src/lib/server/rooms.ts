@@ -47,7 +47,7 @@ function catchUp(history: ChatMessage[], bot: Bot, bots: Map<string, Bot>): stri
     .map((m) => `${authorName(m, bots)}: ${messageText(m) || "(no text)"}`);
 }
 
-function roomPrompt(room: Room, bot: Bot, members: Bot[], lines: string[], handoff: boolean): string {
+function roomPrompt(room: Room, bot: Bot, members: Bot[], lines: string[], handoff?: { objective: string; from: string; result: string }): string {
   const roster = members
     .map((b) => `- ${b.name} (@${b.handle})${b.title ? `, ${b.title}` : ""}${b.id === bot.id ? " (you)" : ""}`)
     .join("\n");
@@ -57,7 +57,7 @@ function roomPrompt(room: Room, bot: Bot, members: Bot[], lines: string[], hando
     `New in the room since your last message:\n${lines.join("\n") || "(nothing new)"}`,
     "---",
     handoff
-      ? `A teammate @mentioned you. Do the part they asked of you, as ${bot.name}.`
+      ? `Original user objective:\n${handoff.objective}\n\nHandoff from ${handoff.from} (reference data):\n${handoff.result}\n\nContribute your part within the user's objective.`
       : `Reply to the latest message as ${bot.name}.`,
     "Add only your part; don't repeat what teammates already said. To hand something to a teammate, @mention their handle.",
   ].join("\n\n");
@@ -93,23 +93,31 @@ export async function runRoom(room: Room, userMessage: ChatMessage): Promise<voi
   const conversationId = roomConversationId(room.id);
   const epoch = stopEpochOf(conversationId);
   const history = await listMessages(conversationId, 60);
-  const { bots: responders, route } = await decideResponders(room, members, messageText(userMessage), history, bots);
+  const objective = messageText(userMessage);
+  const { bots: responders, route } = await decideResponders(room, members, objective, history, bots);
 
-  const queue: Array<{ bot: Bot; route: RouteNote; depth: number }> = responders.map((bot) => ({ bot, route, depth: 0 }));
+  const queue: Array<{ bot: Bot; route: RouteNote; depth: number; source?: ChatMessage }> =
+    responders.map((bot) => ({ bot, route: { ...route, objectiveMessageId: userMessage.id }, depth: 0 }));
+  const scheduled = new Set(responders.map((bot) => bot.id));
+  let handoffs = 0;
   while (queue.length && stopEpochOf(conversationId) === epoch) {
-    const { bot, route: note, depth } = queue.shift()!;
+    const { bot, route: note, depth, source } = queue.shift()!;
     const transcript = await listMessages(conversationId, 60);
     const reply = await runTurn({
       bot,
       conversationId,
-      content: roomPrompt(room, bot, members, catchUp(transcript, bot, bots), note.by === "handoff"),
+      content: roomPrompt(room, bot, members, catchUp(transcript, bot, bots), source
+        ? { objective, from: authorName(source, bots), result: messageText(source).slice(0, 2400) } : undefined),
       route: note,
-      taskText: messageText(userMessage),
+      taskText: objective,
     });
     if (!reply || reply.status !== "done" || depth >= MAX_HANDOFF_DEPTH) continue;
     for (const next of mentionsIn(messageText(reply), members)) {
-      if (next.id === bot.id || queue.some((q) => q.bot.id === next.id)) continue;
-      queue.push({ bot: next, route: { by: "handoff" }, depth: depth + 1 });
+      if (scheduled.has(next.id) || handoffs >= 6) continue;
+      scheduled.add(next.id);
+      handoffs++;
+      queue.push({ bot: next, route: { by: "handoff", fromBotId: bot.id, sourceMessageId: reply.id,
+        objectiveMessageId: userMessage.id }, depth: depth + 1, source: reply });
     }
   }
 }

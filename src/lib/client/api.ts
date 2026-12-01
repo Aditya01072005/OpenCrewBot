@@ -41,8 +41,10 @@ export interface Bootstrap {
 export const api = {
   chiefPlans: () => call<{ plans: Pick<ChiefPlan, "id" | "objective" | "status" | "updatedAt">[] }>("/api/chief"),
   chiefPlan: (id: string) => call<ChiefDetail>(`/api/chief/${id}`),
-  submitChiefPlan: (id: string, objective: string) =>
-    call<{ plan: ChiefPlan }>("/api/chief", { method: "POST", json: { id, objective } }),
+  submitChiefPlan: (id: string, objective: string, mode?: "agent") =>
+    call<{ plan: ChiefPlan }>("/api/chief", { method: "POST", json: { id, objective, mode } }),
+  decideChiefAgent: (id: string, approve: boolean) =>
+    call<{ plan: ChiefPlan }>(`/api/chief/${id}`, { method: "PATCH", json: { action: approve ? "approve-agent" : "decline-agent" } }),
   cancelChiefPlan: (id: string) =>
     call<{ plan: ChiefPlan }>(`/api/chief/${id}`, { method: "PATCH", json: { action: "cancel" } }),
   tasks: () => call<{ tasks: Task[] }>("/api/tasks"),

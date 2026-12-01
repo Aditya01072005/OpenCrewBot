@@ -1,6 +1,18 @@
 import type { TaskDetail, TaskStatus } from "./tasks";
 
-export type ChiefStatus = "planning" | "executing" | "synthesizing" | "completed" | "partial" | "failed" | "cancelling" | "cancelled";
+export type ChiefStatus = "planning" | "awaiting-agent-approval" | "executing" | "synthesizing" | "completed" | "partial" | "failed" | "cancelling" | "cancelled";
+
+export interface AgentProposal {
+  name: string;
+  title: string;
+  description: string;
+  instructions: string;
+  capabilities: string[];
+  askUser: boolean;
+  reason: string;
+  decision?: "approved" | "declined";
+  botId?: string;
+}
 
 export interface ChiefStep {
   id: string;
@@ -20,6 +32,8 @@ export interface ChiefStep {
 export interface ChiefPlan {
   id: string;
   objective: string;
+  mode?: "agent";
+  proposal?: AgentProposal;
   status: ChiefStatus;
   createdAt: string;
   updatedAt: string;

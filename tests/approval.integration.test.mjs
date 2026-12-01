@@ -47,7 +47,7 @@ test("approval and execution permissions with mocked Ollama, MCP, Composio and b
     const { messages } = JSON.parse(init.body);
     const user = messages.findLast((message) => message.role === "user");
     const entry = planned.get(user?.content.split("\n")[0]);
-    let message = { content: "Finished." };
+    let message = { content: JSON.stringify({ answer: "Finished." }) };
     if (messages[0].content.startsWith("You are the Chief of Staff")) {
       const { results } = JSON.parse(user.content.split("\n/no_think")[0]);
       message = { content: JSON.stringify(results ? { response: "Approved action finished." } : {

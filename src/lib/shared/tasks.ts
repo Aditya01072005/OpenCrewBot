@@ -7,6 +7,7 @@ export interface Task {
   id: string;
   botId: string;
   planId?: string;
+  handoffs?: { taskId: string; botId: string; botName: string; title: string; result?: string }[];
   routingText?: string;
   toolFree?: boolean;
   prompt: string;

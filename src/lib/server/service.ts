@@ -16,6 +16,7 @@ import { roomConversationId, runRoom } from "./rooms";
 import { isApprovalMode } from "./tool-permissions";
 import { recoverTasks, startQueuedTasks } from "./tasks";
 import { startChiefWorker } from "./chief";
+import { botIdentity, prepareBot, uniqueHandle } from "./bots";
 
 export { InputError };
 
@@ -110,18 +111,6 @@ async function seed() {
 
 // ── bots ────────────────────────────────────────────────────────────────
 
-function slug(text: string): string {
-  return text.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 24) || "bot";
-}
-
-async function uniqueHandle(wanted: string, exceptId?: string): Promise<string> {
-  const taken = new Set((await store.listBots()).filter((b) => b.id !== exceptId).map((b) => b.handle));
-  const base = slug(wanted);
-  let handle = base;
-  for (let n = 2; taken.has(handle) || ["everyone", "all"].includes(handle); n++) handle = `${base}${n}`;
-  return handle;
-}
-
 function validateBot(input: Partial<BotInput>) {
   const result = modelSettings.safeParse(input);
   if (!result.success) throw new InputError("Invalid model settings. Use valid model IDs and at most three live fallbacks.");
@@ -129,6 +118,10 @@ function validateBot(input: Partial<BotInput>) {
   if (input.name !== undefined && !input.name.trim()) throw new InputError("A bot needs a name.");
   if (input.name && input.name.length > 40) throw new InputError("Keep the name under 40 characters.");
   if (input.instructions && input.instructions.length > 8000) throw new InputError("Instructions are limited to 8,000 characters.");
+  if (input.capabilities !== undefined && (!Array.isArray(input.capabilities) || input.capabilities.length > 6 ||
+    input.capabilities.some((skill) => typeof skill !== "string" || !skill.trim() || skill.length > 80))) {
+    throw new InputError("Provide up to six short capability descriptions.");
+  }
   if (input.approval !== undefined && !isApprovalMode(input.approval)) {
     throw new InputError("Invalid approval mode.");
   }
@@ -143,17 +136,7 @@ function validateBot(input: Partial<BotInput>) {
 
 export async function createBot(input: BotInput): Promise<Bot> {
   validateBot(input);
-  const tools: Partial<Bot["tools"]> = input.tools ?? {};
-  const bot: Bot = {
-    ...input,
-    id: randomUUID().slice(0, 8),
-    name: input.name.trim(),
-    approval: input.approval ?? "ask",
-    tools: { webSearch: false, memory: false, codeMode: false, browser: false, askUser: false, ...tools },
-    connections: input.connections ?? [],
-    handle: await uniqueHandle(input.handle || input.name),
-    createdAt: new Date().toISOString(),
-  };
+  const bot = await prepareBot(input);
   await store.saveBot(bot);
   writeMemory(bot.id, `# ${bot.name}'s memory\n\n`);
   publish({ type: "bots-changed" });
@@ -168,6 +151,9 @@ export async function updateBot(id: string, patch: Partial<BotInput>): Promise<B
     ...bot,
     ...patch,
     id: bot.id,
+    provisioning: bot.provisioning ? {
+      nameKey: botIdentity(patch.name ?? bot.name), specialtyKey: botIdentity(patch.title ?? bot.title),
+    } : undefined,
     createdAt: bot.createdAt,
     tools: { ...bot.tools, ...(patch.tools ?? {}) },
     approval: patch.approval ?? bot.approval,

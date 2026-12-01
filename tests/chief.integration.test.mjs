@@ -78,10 +78,10 @@ function fakeOllama(url, init) {
     return reply(JSON.stringify({ answer: "Key findings" }));
   }
   if (last.startsWith("Run a failing lookup")) return new Response("Bad request", { status: 400 });
-  if (last.startsWith("Write background notes")) return reply("Independent notes");
+  if (last.startsWith("Write background notes")) return reply(JSON.stringify({ answer: "Independent notes" }));
   if (last.startsWith("Ask for a preference")) {
     assert.match(last, /Key findings/);
-    if (messages.at(-1).role === "tool") return reply("Approved draft");
+    if (messages.at(-1).role === "tool") return reply(JSON.stringify({ answer: "Approved draft" }));
     return new Response(JSON.stringify({
       message: { tool_calls: [{ function: { name: "ask_user", arguments: { question: "Use a short draft?" } } }] },
       done: true,

@@ -16,7 +16,7 @@ import { auditApproval, conversationGeneration, getBot, getRoom, saveMessage } f
 import { publish } from "./bus";
 import { costUsd, cachedModel, findModel } from "./models";
 import { routedModel, type Attempt } from "./inference";
-import { botProvider, classifyTask, modelPlan } from "./model-routing";
+import { botProvider, classifyTask, modelPlan, reasoningOverride } from "./model-routing";
 import { createMockModel } from "./mock-model";
 import { announceLiveView, createSession, releaseSession } from "./browserbase";
 import { buildConnectorTools, connectionsVersion } from "./connectors";
@@ -191,20 +191,24 @@ async function buildRuntime(bot: Bot, toolsBlocked: boolean): Promise<BotRuntime
       const task = folder?.message.modelTask;
       const taskRun = folder?.taskRun;
       const model = routedModel(modelPlan(holder.bot, task), task === "structured", (attempt) => folder?.record(attempt), undefined, taskRun?.phase);
-      if (!taskRun) return model;
+      const reasoning = folder?.reasoning;
+      if (!taskRun && reasoning === undefined) return model;
       const stream: typeof model.doStream = async (options) => {
-        taskRun.beforeInference?.();
-        taskRun.signal.throwIfAborted();
-        const user = taskRun.toolsBlocked ? options.prompt.findLast((message) => message.role === "user") : undefined;
+        taskRun?.beforeInference?.();
+        taskRun?.signal.throwIfAborted();
+        const user = taskRun?.toolsBlocked ? options.prompt.findLast((message) => message.role === "user") : undefined;
         return model.doStream({
           ...options,
-          ...(taskRun.toolsBlocked ? {
+          ...(taskRun?.toolsBlocked ? {
             prompt: [...options.prompt.filter((message) => message.role === "system"), ...(user ? [user] : [])],
             tools: undefined, toolChoice: undefined,
           } : {}),
-          maxOutputTokens: Math.min(options.maxOutputTokens ?? taskRun.outputBudget, taskRun.outputBudget),
+          ...(taskRun ? { maxOutputTokens: Math.min(options.maxOutputTokens ?? taskRun.outputBudget, taskRun.outputBudget) } : {}),
           providerOptions: { ...options.providerOptions, opencrewbot: {
-            think: false, requireComplete: true, answerEnvelope: taskRun.toolsBlocked,
+            ...(taskRun ? { think: false } : {}),
+            ...options.providerOptions?.opencrewbot,
+            ...(reasoning !== undefined ? { think: reasoning } : {}),
+            ...(taskRun ? { requireComplete: true, answerEnvelope: taskRun.toolsBlocked } : {}),
           } },
         });
       };
@@ -323,6 +327,7 @@ class TurnFolder {
   private readonly started = performance.now();
   readonly requestContext = new RequestContext();
   readonly taskRun?: TaskRun;
+  reasoning?: boolean;
   private outputStarted = false;
   private resolveDone!: (m: ChatMessage) => void;
   readonly done = new Promise<ChatMessage>((r) => (this.resolveDone = r));
@@ -586,6 +591,7 @@ async function executeTurn({ bot, conversationId, content, taskText, route, task
   taskRun?.signal.throwIfAborted();
   const k = key(conversationId, latest.id);
   const folder = new TurnFolder(conversationId, latest, classifyTask(taskText ?? content), route, taskRun);
+  if (!taskRun) folder.reasoning = reasoningOverride(taskText ?? content);
   const epoch = stopEpochOf(conversationId);
   state.folders.set(k, folder);
   await saveMessage(folder.message);

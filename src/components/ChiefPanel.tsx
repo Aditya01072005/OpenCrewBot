@@ -9,7 +9,7 @@ import { useApp } from "./OpenCrewBotApp";
 import { Button, Drawer, Field, inputClass } from "./ui";
 
 const labels: Record<ChiefStatus, string> = {
-  planning: "Planning", executing: "Delegating", synthesizing: "Consolidating results",
+  planning: "Planning", "awaiting-agent-approval": "Awaiting agent approval", executing: "Delegating", synthesizing: "Consolidating results",
   completed: "Completed", partial: "Partial result", failed: "Failed", cancelling: "Cancelling", cancelled: "Cancelled",
 };
 
@@ -18,12 +18,13 @@ type PlanRow = Pick<ChiefPlan, "id" | "objective" | "status" | "updatedAt">;
 export function ChiefPanel({ onClose }: { onClose: () => void }) {
   const { state, toast } = useApp();
   const [objective, setObjective] = useState("");
+  const [mode, setMode] = useState<"plan" | "agent">("plan");
   const [plans, setPlans] = useState<PlanRow[]>([]);
   const [selected, setSelected] = useState("");
   const [detail, setDetail] = useState<ChiefDetail>();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const request = useRef<{ id: string; objective: string } | undefined>(undefined);
+  const request = useRef<{ id: string; objective: string; mode: typeof mode } | undefined>(undefined);
   const plan = detail?.plan.id === selected ? detail.plan : undefined;
 
   useEffect(() => {
@@ -63,21 +64,31 @@ export function ChiefPanel({ onClose }: { onClose: () => void }) {
         event.preventDefault();
         const text = objective.trim();
         if (!text || busy) return;
-        const input = request.current?.objective === text ? request.current : { objective: text, id: crypto.randomUUID() };
+        const input = request.current?.objective === text && request.current.mode === mode
+          ? request.current : { objective: text, id: crypto.randomUUID(), mode };
         request.current = input;
         void submit(async () => {
-          const { plan } = await api.submitChiefPlan(input.id, input.objective);
+          const { plan } = await api.submitChiefPlan(input.id, input.objective, input.mode === "agent" ? "agent" : undefined);
           setPlans((rows) => rows.some((row) => row.id === plan.id) ? rows : [plan, ...rows]);
           setSelected(plan.id);
           setObjective("");
           request.current = undefined;
         });
       }}>
+        <Field label="Request">
+          <select className={inputClass} value={mode} disabled={busy}
+            onChange={(event) => setMode(event.target.value === "agent" ? "agent" : "plan")}>
+            <option value="plan">Plan and delegate</option>
+            <option value="agent">Design a specialist</option>
+          </select>
+        </Field>
         <Field label="Objective">
           <textarea className={inputClass} rows={3} maxLength={4000} required disabled={busy}
             value={objective} onChange={(event) => setObjective(event.target.value)} />
         </Field>
-        <Button type="submit" variant="primary" disabled={busy || !objective.trim()}>Plan and delegate</Button>
+        <Button type="submit" variant="primary" disabled={busy || !objective.trim()}>
+          {mode === "agent" ? "Propose specialist" : "Plan and delegate"}
+        </Button>
       </form>
       {error && <p role="alert" className="mt-4 text-sm text-danger">{error}</p>}
       {plans.length > 0 && <div className="mt-6">
@@ -92,13 +103,35 @@ export function ChiefPanel({ onClose }: { onClose: () => void }) {
       {plan && <section className="mt-4 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="text-sm font-medium">{labels[plan.status]}</h3>
-          {["planning", "executing", "synthesizing"].includes(plan.status) &&
+          {["planning", "awaiting-agent-approval", "executing", "synthesizing"].includes(plan.status) &&
             <Button size="sm" disabled={busy} onClick={() => void submit(async () => {
               await api.cancelChiefPlan(plan.id);
             })}>Cancel plan</Button>}
         </div>
         <p className="whitespace-pre-wrap break-words text-sm">{plan.objective}</p>
         {plan.summary && <p className="text-sm text-mute">{plan.summary}</p>}
+        {plan.proposal && <section className="space-y-2 rounded-xl bg-raised p-3 text-sm">
+          <h4 className="font-medium">{plan.proposal.name} · {plan.proposal.title}</h4>
+          <p>{plan.proposal.description}</p>
+          <p className="text-xs text-mute">{plan.proposal.reason}</p>
+          <p className="text-xs text-mute">Ollama qwen3:4b · Read-only · External tools off
+            {plan.proposal.askUser ? " · Can ask you questions" : ""}</p>
+          <p className="text-xs text-mute">{plan.proposal.capabilities.join(" · ")}</p>
+          <details open={plan.status === "awaiting-agent-approval"}>
+            <summary>Instructions</summary>
+            <p className="whitespace-pre-wrap break-words">{plan.proposal.instructions}</p>
+          </details>
+          {plan.status === "awaiting-agent-approval" ? <div className="flex flex-wrap gap-2">
+            <Button variant="primary" size="sm" disabled={busy} onClick={() => void submit(async () => {
+              await api.decideChiefAgent(plan.id, true);
+            })}>Approve and create</Button>
+            <Button size="sm" disabled={busy} onClick={() => void submit(async () => {
+              await api.decideChiefAgent(plan.id, false);
+            })}>Decline</Button>
+          </div> : plan.proposal.decision && <p className="text-xs text-mute">
+            {plan.proposal.decision === "approved" ? "Agent created" : "Creation declined"}
+          </p>}
+        </section>}
         {Boolean(plan.constraints?.length) && <ul className="list-disc space-y-1 pl-5 text-sm text-mute">
           {plan.constraints?.map((constraint) => <li key={constraint}>{constraint}</li>)}
         </ul>}
@@ -131,6 +164,7 @@ export function ChiefPanel({ onClose }: { onClose: () => void }) {
               <details className="text-xs text-mute">
                 <summary>Step details</summary>
                 <p className="my-2 whitespace-pre-wrap break-words">{step.instructions}</p>
+                {!!current?.task.handoffs?.length && <p>Received results from {current.task.handoffs.map((item) => item.botName).join(", ")}</p>}
                 {step.result && <Markdown text={step.result} offline />}
                 {current && <ul className="mt-2 space-y-1">
                   {current.task.history.map((entry, index) => <li key={index}>

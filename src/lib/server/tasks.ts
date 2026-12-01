@@ -62,7 +62,7 @@ export async function getTask(id: string): Promise<TaskDetail | null> {
 
 export async function createTask(
   input: { botId?: unknown; prompt?: unknown; maxAttempts?: unknown } | null,
-  delegation?: { taskId: string; planId: string; routingText: string; toolFree?: boolean },
+  delegation?: { taskId: string; planId: string; routingText: string; toolFree?: boolean; handoffs?: Task["handoffs"] },
 ): Promise<Task | null> {
   const botId = input?.botId;
   const prompt = typeof input?.prompt === "string" ? input.prompt.trim() : "";
@@ -80,6 +80,7 @@ export async function createTask(
   const at = now();
   const task: Task = {
     id: delegation?.taskId ?? randomUUID(), planId: delegation?.planId, routingText: delegation?.routingText,
+    handoffs: delegation?.handoffs,
     toolFree: delegation?.toolFree || explicitlyToolFree(routingText) || classifyTask(routingText) === "structured",
     botId, prompt, maxAttempts,
     status: "queued", progress: 0, createdAt: at, updatedAt: at,

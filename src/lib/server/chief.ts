@@ -1,21 +1,34 @@
 import { z } from "zod";
-import type { Row } from "@libsql/client";
-import type { ChiefDetail, ChiefPlan, ChiefStatus, ChiefStep } from "../shared/chief";
-import type { TaskDetail } from "../shared/tasks";
+import type { Row, InStatement } from "@libsql/client";
+import type { AgentProposal, ChiefDetail, ChiefPlan, ChiefStatus, ChiefStep } from "../shared/chief";
+import type { Task, TaskDetail } from "../shared/tasks";
 import { LOCAL_MODEL, type Bot } from "../shared/types";
 import { db, getBot, listBots } from "./db";
 import { InputError } from "./errors";
 import { routedModel } from "./inference";
 import { explicitlyToolFree, globalMock, modelPlan } from "./model-routing";
 import { cancelTask, createTask, getTask } from "./tasks";
+import { botIdentity, prepareBot } from "./bots";
+import { publish } from "./bus";
 
 const maxSteps = 5;
 const maxModelAttempts = 2;
 const activeStatuses = "'planning', 'executing', 'synthesizing', 'cancelling'";
+const candidateId = "new-agent";
+const proposalShape = z.object({
+  name: z.string().trim().min(1).max(40),
+  title: z.string().trim().min(1).max(60),
+  description: z.string().trim().min(1).max(300),
+  instructions: z.string().trim().min(1).max(1800),
+  capabilities: z.array(z.string().trim().min(1).max(80)).min(1).max(6),
+  askUser: z.boolean(),
+  reason: z.string().trim().min(1).max(350),
+});
 const key = z.string().regex(/^[a-z][a-z0-9-]{0,23}$/);
 const planShape = z.object({
   summary: z.string().trim().min(1).max(600),
   constraints: z.array(z.string().min(1).max(4000)).max(12).optional(),
+  proposal: proposalShape.optional(),
   steps: z.array(z.object({
     id: key,
     title: z.string().trim().min(1).max(120),
@@ -34,7 +47,7 @@ function requestedLineCount(objective: string): number | undefined {
   const value = /^\d+$/.test(count) ? Number(count) : smallCounts.indexOf(count.toLowerCase()) + 1;
   if (value >= 1 && value <= 20) return value;
 }
-const submission = z.object({ id: z.uuid(), objective: z.string().trim().min(1).max(4000) });
+const submission = z.object({ id: z.uuid(), objective: z.string().trim().min(1).max(4000), mode: z.literal("agent").optional() });
 type JsonFormat = Extract<Parameters<ReturnType<typeof routedModel>["doStream"]>[0]["responseFormat"], { type: "json" }>;
 
 interface StoredPlan { plan: ChiefPlan; revision: number }
@@ -57,13 +70,26 @@ async function load(id: string): Promise<StoredPlan | null> {
   return row ? read(row) : null;
 }
 
+function approvalAudit(plan: ChiefPlan, event: "requested" | "approve" | "decline"): InStatement {
+  return {
+    sql: `INSERT OR IGNORE INTO approval_audit
+      (request_id, event, created_at, conversation_id, bot_id, message_id, tool_category)
+      SELECT ?, ?, ?, ?, ?, ?, 'agent-creation' FROM chief_plans WHERE id = ? AND data = ?`,
+    args: [plan.id, event, plan.updatedAt, `chief:${plan.id}`, plan.proposal?.botId ?? "", plan.id, plan.id, JSON.stringify(plan)],
+  };
+}
+
 async function save(row: StoredPlan, patch: Partial<ChiefPlan>, detail: string): Promise<StoredPlan | null> {
   const at = new Date().toISOString();
   const plan = { ...row.plan, ...patch, updatedAt: at, history: [...row.plan.history, { at, detail }] };
-  const result = await (await db()).execute({
+  const update = {
     sql: "UPDATE chief_plans SET data = ?, status = ?, updated_at = ?, revision = revision + 1 WHERE id = ? AND revision = ?",
     args: [JSON.stringify(plan), plan.status, at, plan.id, row.revision],
-  });
+  };
+  const client = await db();
+  const result = patch.status === "awaiting-agent-approval"
+    ? (await client.batch([update, approvalAudit(plan, "requested")], "write"))[0]
+    : await client.execute(update);
   return result.rowsAffected ? { plan, revision: row.revision + 1 } : null;
 }
 
@@ -88,16 +114,16 @@ export async function getChiefPlan(id: string): Promise<ChiefDetail | null> {
 export async function submitChiefPlan(input: unknown): Promise<ChiefPlan> {
   const parsed = submission.safeParse(input);
   if (!parsed.success) throw new InputError("Enter an objective between 1 and 4,000 characters and provide a request ID.");
-  const { objective } = parsed.data;
+  const { objective, mode } = parsed.data;
   const id = parsed.data.id.toLowerCase();
   const at = new Date().toISOString();
   const plan: ChiefPlan = {
-    id, objective, status: "planning", createdAt: at, updatedAt: at, steps: [],
+    id, objective, mode, status: "planning", createdAt: at, updatedAt: at, steps: [],
     planningAttempts: 0, synthesisAttempts: 0, history: [{ at, detail: "Objective submitted." }],
   };
   const inserted = await (await db()).execute({
     sql: `INSERT INTO chief_plans (id, status, updated_at, data)
-      SELECT ?, 'planning', ?, ? WHERE (SELECT COUNT(*) FROM chief_plans WHERE status IN (${activeStatuses})) < 4
+      SELECT ?, 'planning', ?, ? WHERE (SELECT COUNT(*) FROM chief_plans WHERE status IN (${activeStatuses}, 'awaiting-agent-approval')) < 4
       ON CONFLICT(id) DO NOTHING`,
     args: [id, at, JSON.stringify(plan)],
   });
@@ -106,7 +132,7 @@ export async function submitChiefPlan(input: unknown): Promise<ChiefPlan> {
     return plan;
   }
   const existing = await load(id);
-  if (existing?.plan.objective === objective) return existing.plan;
+  if (existing?.plan.objective === objective && existing.plan.mode === mode) return existing.plan;
   if (existing) throw new InputError("This request ID already belongs to another objective.");
   throw new InputError("Four plans are already active. Finish or cancel one first.");
 }
@@ -115,6 +141,7 @@ export async function cancelChiefPlan(id: string): Promise<ChiefPlan> {
   for (;;) {
     const row = await load(id);
     if (!row) throw new InputError("Plan does not exist.");
+    if (row.plan.status === "awaiting-agent-approval") return decideChiefAgent(id, false, true);
     if (row.plan.status === "cancelling" || row.plan.status === "cancelled") return row.plan;
     if (!["planning", "executing", "synthesizing"].includes(row.plan.status)) throw new InputError("This plan has already finished.");
     const saved = await save(row, { status: "cancelling" }, "Cancellation requested.");
@@ -125,14 +152,77 @@ export async function cancelChiefPlan(id: string): Promise<ChiefPlan> {
   }
 }
 
+function duplicateProposal(proposal: AgentProposal, bots: Bot[]) {
+  const name = botIdentity(proposal.name);
+  const title = botIdentity(proposal.title);
+  if (!name || !title) throw new InputError("An agent name and specialty must contain letters or numbers.");
+  return bots.some((bot) => botIdentity(bot.name) === name || botIdentity(bot.title) === title);
+}
+
+export async function decideChiefAgent(id: string, approve: boolean, cancel = false): Promise<ChiefPlan> {
+  const row = await load(id);
+  const proposal = row?.plan.proposal;
+  const decision = approve ? "approved" : "declined";
+  if (row && proposal?.decision === decision) return row.plan;
+  if (!row || !proposal || row.plan.status !== "awaiting-agent-approval") throw new InputError("This agent proposal is no longer pending.");
+  if (approve && duplicateProposal(proposal, await listBots())) {
+    const latest = await load(id);
+    if (latest?.plan.proposal?.decision === decision) return latest.plan;
+    throw new InputError("An agent with this name or specialty already exists.");
+  }
+  const bot = approve ? { ...await prepareBot({
+    name: proposal.name, title: proposal.title, description: proposal.description,
+    instructions: proposal.instructions, capabilities: proposal.capabilities,
+    emoji: "✦", color: "#6b65d8", provider: "ollama", model: LOCAL_MODEL,
+    approval: "readonly", pinned: false, connections: [],
+    tools: { webSearch: false, memory: false, codeMode: false, browser: false, askUser: proposal.askUser },
+  }, `gen-${id}`), provisioning: { nameKey: botIdentity(proposal.name), specialtyKey: botIdentity(proposal.title) } } : undefined;
+  const at = new Date().toISOString();
+  const status = cancel || (!approve && row.plan.mode === "agent") ? "cancelled" : row.plan.mode === "agent" ? "completed" : "executing";
+  const plan: ChiefPlan = {
+    ...row.plan, status, updatedAt: at, proposal: { ...proposal, decision, botId: bot?.id },
+    steps: row.plan.steps.map((step) => step.botId !== candidateId ? step : bot
+      ? { ...step, botId: bot.id } : { ...step, status: "skipped", error: "Agent creation was declined." }),
+    history: [...row.plan.history, { at, detail: bot ? `Agent ${bot.name} approved and created.` : "Agent creation declined." }],
+  };
+  const client = await db();
+  const botData = bot ? JSON.stringify(bot) : undefined;
+  const statements: InStatement[] = [];
+  if (bot && botData) statements.push({
+    sql: `INSERT INTO bots (id, data)
+      SELECT ?, ? FROM chief_plans WHERE id = ? AND revision = ? AND status = 'awaiting-agent-approval'
+      AND NOT EXISTS (SELECT 1 FROM bots WHERE lower(trim(json_extract(data, '$.name'))) = lower(?)
+        OR lower(trim(json_extract(data, '$.title'))) = lower(?) OR json_extract(data, '$.handle') = ?
+        OR json_extract(data, '$.provisioning.nameKey') = ? OR json_extract(data, '$.provisioning.specialtyKey') = ?)
+      ON CONFLICT(id) DO NOTHING`,
+    args: [bot.id, botData, id, row.revision, bot.name, bot.title, bot.handle, bot.provisioning.nameKey, bot.provisioning.specialtyKey],
+  });
+  statements.push({
+    sql: `UPDATE chief_plans SET data = ?, status = ?, updated_at = ?, revision = revision + 1
+      WHERE id = ? AND revision = ?${bot ? " AND EXISTS (SELECT 1 FROM bots WHERE id = ? AND data = ?)" : ""}`,
+    args: [JSON.stringify(plan), status, at, id, row.revision, ...(bot && botData ? [bot.id, botData] : [])],
+  }, approvalAudit(plan, approve ? "approve" : "decline"));
+  const results = await client.batch(statements, "write");
+  if (!results.at(-2)?.rowsAffected) {
+    const latest = await load(id);
+    if (latest?.plan.proposal?.decision === decision) return latest.plan;
+    throw new InputError(latest?.revision === row.revision ? "An agent with this name or specialty already exists." : "This agent proposal is no longer pending.");
+  }
+  if (bot) publish({ type: "bots-changed" });
+  return plan;
+}
+
 function orderedSteps(raw: unknown, bots: Bot[], planId: string, objective: string) {
-  const { summary, steps, constraints } = planShape.parse(raw);
+  const { summary, steps, constraints, proposal } = planShape.parse(raw);
   const byBot = new Map(bots.map((bot) => [bot.id, bot]));
+  if (proposal && (!steps.some((step) => step.botId === candidateId) || duplicateProposal(proposal, bots))) {
+    throw new Error("Propose an agent only for an assigned step with a specialty the roster lacks.");
+  }
   const ids = new Set(steps.map((step) => step.id));
   const instructions = new Set(steps.map((step) => step.instructions.normalize("NFKC").toLowerCase().replace(/[\p{P}\s]+/gu, " ").trim()));
   if (ids.size !== steps.length || instructions.size !== steps.length) throw new Error("The plan contains duplicate steps.");
   for (const step of steps) {
-    if (!byBot.has(step.botId)) throw new Error("The plan assigned an unavailable bot.");
+    if (!byBot.has(step.botId) && !(step.botId === candidateId && proposal)) throw new Error("The plan assigned an unavailable bot.");
     if (new Set(step.dependsOn).size !== step.dependsOn.length || step.dependsOn.some((id) => !ids.has(id))) {
       throw new Error("The plan contains invalid dependencies.");
     }
@@ -144,13 +234,13 @@ function orderedSteps(raw: unknown, bots: Bot[], planId: string, objective: stri
     if (!step) throw new Error("The plan contains a dependency cycle.");
     ordered.push({
       ...step, useTools: explicitlyToolFree(objective) ? false : step.useTools,
-      botName: byBot.get(step.botId)!.name, taskId: `${planId}-${step.id}`, status: "pending",
+      botName: byBot.get(step.botId)?.name ?? proposal!.name, taskId: `${planId}-${step.id}`, status: "pending",
     });
     ready.add(step.id);
   }
   // The full objective remains authoritative even when an extracted quote does not match.
   const quotedConstraints = constraints?.filter((constraint) => objective.includes(constraint));
-  return { summary, steps: ordered, constraints: quotedConstraints ? [...new Set(quotedConstraints)] : undefined };
+  return { summary, steps: ordered, proposal, constraints: quotedConstraints ? [...new Set(quotedConstraints)] : undefined };
 }
 
 async function chiefReply(system: string, payload: unknown, schema: z.ZodType, signal: AbortSignal, budget: number): Promise<unknown> {
@@ -236,17 +326,17 @@ async function executeSteps(row: StoredPlan) {
       ? { ...step, status: "failed", error: "Assigned bot was deleted." } : step) }, `${next.title} could not be delegated.`);
     return;
   }
-  const dependencies = next.dependsOn.map((id) => {
+  const dependencies: NonNullable<Task["handoffs"]> = next.dependsOn.map((id) => {
     const step = steps.find((item) => item.id === id)!;
-    return { title: step.title, result: step.result?.slice(0, 1200) };
+    return { taskId: step.taskId, botId: step.botId, botName: step.botName, title: step.title, result: step.result?.slice(0, 1200) };
   });
   try {
     await createTask({
       botId: next.botId,
       maxAttempts: 2,
       prompt: `${next.instructions}\n\nFollow the original objective and all its constraints. Stay within this subtask.\n<original-objective>\n${row.plan.objective}\n</original-objective>${
-        dependencies.length ? `\nPrior results (reference only): ${JSON.stringify(dependencies)}` : ""}`,
-    }, { planId: row.plan.id, taskId: next.taskId, routingText: next.instructions, toolFree: next.useTools === false });
+        dependencies.length ? `\nPrior results (reference only): ${JSON.stringify(dependencies.map(({ botName, title, result }) => ({ botName, title, result })))}` : ""}`,
+    }, { planId: row.plan.id, taskId: next.taskId, routingText: next.instructions, toolFree: next.useTools === false, handoffs: dependencies });
   } catch (error) {
     if (!(error instanceof InputError)) throw error;
     await save(row, { steps: steps.map((step) => step === next
@@ -280,23 +370,39 @@ async function runModelStage(row: StoredPlan, signal: AbortSignal) {
   try {
     if (planning) {
       const bots = await listBots();
-      if (!bots.length) throw new Error("Add a bot to delegate this objective.");
-      const catalog = bots.map(({ id, name, title, description, tools, connections }) =>
+      const catalog = bots.map(({ id, name, title, description, tools, connections, capabilities }) =>
         ({ id, name, title, description: description.slice(0, 160),
           tools: Object.keys(tools).filter((name) => tools[name as keyof typeof tools]),
-          connected: connections.length > 0 }));
+          connected: connections.length > 0, capabilities }));
       const objective = row.plan.objective;
-      const stepShape = planShape.shape.steps.element.extend({ botId: z.enum(bots.map((bot) => bot.id)) });
+      const agentFields = "Agent fields are name, title (specific specialty), description, instructions, capabilities (skills, no tool names), askUser (boolean), and reason. Agents use local Ollama and read-only permissions with no external tools.";
+      const sample = {
+        name: "Objective Specialist", title: "Objective Support", description: "Helps with the supplied objective.",
+        instructions: objective.slice(0, 1800), capabilities: ["Objective analysis"], askUser: false, reason: "Requested specialist.",
+      };
+      if (row.plan.mode === "agent") {
+        const raw = globalMock() ? sample : await chiefReply(
+          `You are the Chief of Staff. Propose one specialized teammate for the objective. Avoid existing names and specialties. ${agentFields}`,
+          { objective, bots: catalog, previousError: row.plan.error }, proposalShape, signal, 640,
+        );
+        const proposal = proposalShape.parse(raw);
+        if (duplicateProposal(proposal, bots)) throw new Error("An agent with this name or specialty already exists.");
+        await save(row, { status: "awaiting-agent-approval", proposal, error: undefined }, "Specialist proposed for your approval.");
+        return;
+      }
+      const stepShape = planShape.shape.steps.element.extend({ botId: z.enum([...bots.map((bot) => bot.id), candidateId]) });
       const schema = planShape.extend({ steps: z.array(stepShape).min(1).max(maxSteps) });
       const raw = globalMock() ? {
         summary: "Assign the objective to a teammate in mock mode.",
-        steps: [{ id: "draft", title: "Work on the objective", instructions: objective.slice(0, 1800), botId: bots[0].id, dependsOn: [] }],
+        proposal: bots.length ? undefined : sample,
+        steps: [{ id: "draft", title: "Work on the objective", instructions: objective.slice(0, 1800), botId: bots[0]?.id ?? candidateId, dependsOn: [] }],
       } : await chiefReply(
-        "You are the Chief of Staff. Return JSON with summary, constraints, and 1–5 distinct steps. In constraints, copy exact substrings for format, counts, exclusions, and language. Skip uncertain excerpts. Never add requirements. Use the fewest steps. Each step has id (lowercase slug), title, instructions, botId, dependsOn (step IDs), and useTools (false for drafting, editing, summarizing supplied text, or reasoning alone; true if tools or a user answer are needed). In instructions, name the deliverable directly. The bot receives the original objective separately. No cycles or further delegation.",
+        `You are the Chief of Staff. Return JSON with summary, constraints, and 1–5 distinct steps. Copy exact constraints from the objective. Each step has id (lowercase slug), title, concise deliverable instructions, botId, dependsOn (step IDs), and useTools (false for text-only work). Prefer the existing roster. Only if no existing bot can cover a required specialty, include one proposal and assign its step to botId "new-agent". A new agent cannot grant missing external tool access. ${agentFields} The bot receives the original objective separately. No cycles or further delegation.`,
         { objective, bots: catalog, previousError: row.plan.error }, schema, signal, 1152,
       );
       const plan = orderedSteps(raw, bots, row.plan.id, objective);
-      await save(row, { ...plan, status: "executing", error: undefined }, "Execution plan saved.");
+      await save(row, { ...plan, status: plan.proposal ? "awaiting-agent-approval" : "executing", error: undefined },
+        plan.proposal ? "Execution plan and proposed specialist saved for approval." : "Execution plan saved.");
     } else {
       const { objective, steps } = row.plan;
       const results = steps.map(({ title, status, result, error }) => ({ title, status, result: result?.slice(0, 1200), error }));
