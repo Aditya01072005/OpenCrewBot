@@ -10,6 +10,8 @@ import { explicitlyToolFree, globalMock, modelPlan } from "./model-routing";
 import { cancelTask, createTask, getTask } from "./tasks";
 import { botIdentity, prepareBot } from "./bots";
 import { publish } from "./bus";
+import { listSkills } from "./skills";
+import { skillTools, type Skill, type SkillTool } from "../shared/knowledge";
 
 const maxSteps = 5;
 const maxModelAttempts = 2;
@@ -369,12 +371,34 @@ async function runModelStage(row: StoredPlan, signal: AbortSignal) {
   row = started;
   try {
     if (planning) {
-      const bots = await listBots();
-      const catalog = bots.map(({ id, name, title, description, tools, connections, capabilities }) =>
-        ({ id, name, title, description: description.slice(0, 160),
-          tools: Object.keys(tools).filter((name) => tools[name as keyof typeof tools]),
-          connected: connections.length > 0, capabilities }));
+      const [bots, { skills, assignments }] = await Promise.all([listBots(), listSkills()]);
+      const bySkill = new Map(skills.map((skill) => [skill.id, skill]));
       const objective = row.plan.objective;
+      const byBot = new Map<string, Skill[]>();
+      for (const link of assignments) {
+        const assigned = byBot.get(link.botId) ?? [];
+        assigned.push(bySkill.get(link.skillId)!);
+        byBot.set(link.botId, assigned);
+      }
+      const tokens = (text: string) => new Set(text.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) ?? []);
+      const terms = tokens(objective);
+      const overlap = (text: string) => [...tokens(text)].filter((word) => terms.has(word)).length;
+      const ranked = bots.map(({ id, name, title, description, tools, connections, capabilities }) => {
+        const assigned = byBot.get(id) ?? [];
+        const permitted = (tool: SkillTool) => !assigned.length || assigned.some((skill) => skill.tools.includes(tool));
+        const score = overlap([name, title, description, ...(capabilities ?? [])].join(" ")) +
+          2 * overlap(assigned.flatMap((skill) => [skill.name, ...skill.capabilities]).join(" "));
+        return { score, entry: {
+          id, name, title, description: description?.slice(0, 100),
+          tools: skillTools.filter((name) => name !== "connections" && tools[name] && permitted(name)),
+          connected: connections.length > 0 && permitted("connections"),
+          capabilities: capabilities?.slice(0, 3),
+          skills: assigned.map((skill) => ({
+            name: skill.name, capabilities: [...skill.capabilities].sort((a, b) => overlap(b) - overlap(a)).slice(0, 3),
+          })),
+        } };
+      });
+      const catalog = ranked.sort((a, b) => b.score - a.score).slice(0, 12).map(({ entry }) => entry);
       const agentFields = "Agent fields are name, title (specific specialty), description, instructions, capabilities (skills, no tool names), askUser (boolean), and reason. Agents use local Ollama and read-only permissions with no external tools.";
       const sample = {
         name: "Objective Specialist", title: "Objective Support", description: "Helps with the supplied objective.",
@@ -390,14 +414,14 @@ async function runModelStage(row: StoredPlan, signal: AbortSignal) {
         await save(row, { status: "awaiting-agent-approval", proposal, error: undefined }, "Specialist proposed for your approval.");
         return;
       }
-      const stepShape = planShape.shape.steps.element.extend({ botId: z.enum([...bots.map((bot) => bot.id), candidateId]) });
+      const stepShape = planShape.shape.steps.element.extend({ botId: z.enum([...catalog.map((bot) => bot.id), candidateId]) });
       const schema = planShape.extend({ steps: z.array(stepShape).min(1).max(maxSteps) });
       const raw = globalMock() ? {
         summary: "Assign the objective to a teammate in mock mode.",
         proposal: bots.length ? undefined : sample,
         steps: [{ id: "draft", title: "Work on the objective", instructions: objective.slice(0, 1800), botId: bots[0]?.id ?? candidateId, dependsOn: [] }],
       } : await chiefReply(
-        `You are the Chief of Staff. Return JSON with summary, constraints, and 1–5 distinct steps. Copy exact constraints from the objective. Each step has id (lowercase slug), title, concise deliverable instructions, botId, dependsOn (step IDs), and useTools (false for text-only work). Prefer the existing roster. Only if no existing bot can cover a required specialty, include one proposal and assign its step to botId "new-agent". A new agent cannot grant missing external tool access. ${agentFields} The bot receives the original objective separately. No cycles or further delegation.`,
+        `You are the Chief of Staff. Return JSON with summary, constraints, and 1–5 distinct steps. Copy exact constraints from the objective. Each step has id (lowercase slug), title, concise deliverable instructions, botId, dependsOn (step IDs), and useTools (false for text-only work). Prefer matching assigned skills on the existing roster. Skill permissions never grant new tool access. Only if no existing bot can cover a required specialty, include one proposal and assign its step to botId "new-agent". A new agent cannot grant missing external tool access. ${agentFields} The bot receives the original objective separately. No cycles or further delegation.`,
         { objective, bots: catalog, previousError: row.plan.error }, schema, signal, 1152,
       );
       const plan = orderedSteps(raw, bots, row.plan.id, objective);

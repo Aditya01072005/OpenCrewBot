@@ -14,6 +14,7 @@ import type {
 } from "@/lib/shared/types";
 import type { Task, TaskDetail } from "@/lib/shared/tasks";
 import type { ChiefDetail, ChiefPlan } from "@/lib/shared/chief";
+import type { MemoryEntry, MemoryKind, MemoryScope, Skill, SkillInput } from "@/lib/shared/knowledge";
 
 async function call<T>(path: string, init?: RequestInit & { json?: unknown }): Promise<T> {
   const res = await fetch(path, {
@@ -39,6 +40,17 @@ export interface Bootstrap {
 }
 
 export const api = {
+  memoryEntries: (scope: MemoryScope, q: string, page: number) =>
+    call<{ entries: MemoryEntry[]; more: boolean }>(`/api/memory?${new URLSearchParams({ ...scope, q, page: String(page) })}`),
+  putMemoryEntry: (scope: MemoryScope, note: { kind: MemoryKind; content: string }, id?: string) =>
+    call(`/api/memory?${new URLSearchParams({ ...scope, ...(id ? { id } : {}) })}`, { method: id ? "PATCH" : "POST", json: note }),
+  deleteMemoryEntry: (scope: MemoryScope, id: string) =>
+    call(`/api/memory?${new URLSearchParams({ ...scope, id })}`, { method: "DELETE" }),
+  skills: () => call<{ skills: Skill[]; assignments: { botId: string; skillId: string }[] }>("/api/skills"),
+  saveSkill: (skill: SkillInput, id?: string) => call<{ skill: Skill }>(
+    id ? `/api/skills?id=${encodeURIComponent(id)}` : "/api/skills", { method: id ? "PATCH" : "POST", json: skill }),
+  deleteSkill: (id: string) => call(`/api/skills?id=${encodeURIComponent(id)}`, { method: "DELETE" }),
+  setAgentSkills: (botId: string, skillIds: string[]) => call("/api/skills", { method: "PUT", json: { botId, skillIds } }),
   chiefPlans: () => call<{ plans: Pick<ChiefPlan, "id" | "objective" | "status" | "updatedAt">[] }>("/api/chief"),
   chiefPlan: (id: string) => call<ChiefDetail>(`/api/chief/${id}`),
   submitChiefPlan: (id: string, objective: string, mode?: "agent") =>

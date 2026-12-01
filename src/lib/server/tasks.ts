@@ -5,6 +5,7 @@ import { db, getBot, listMessages } from "./db";
 import { InputError } from "./errors";
 import { classifyTask, explicitlyToolFree } from "./model-routing";
 import { forgetConversation, runTurn, stopConversation } from "./runtime";
+import { taskMemory } from "./knowledge";
 
 const globalTasks = globalThis as typeof globalThis & { openCrewBotTaskRuns?: Map<string, AbortController> };
 const runs = globalTasks.openCrewBotTaskRuns ??= new Map();
@@ -24,7 +25,7 @@ function transition(task: Task, status: TaskStatus, detail?: string): Task {
   };
 }
 
-async function change(id: string, update: (task: Task) => Task | undefined, executingPlanId?: string): Promise<Task | null> {
+async function change(id: string, update: (task: Task) => Task | undefined, executingPlanId?: string, message?: ChatMessage | null): Promise<Task | null> {
   const client = await db();
   const guard = executingPlanId ? " AND EXISTS (SELECT 1 FROM chief_plans WHERE id = ? AND status = 'executing')" : "";
   const guardArgs = executingPlanId ? [executingPlanId] : [];
@@ -36,10 +37,16 @@ async function change(id: string, update: (task: Task) => Task | undefined, exec
     if (!row) return null;
     const next = update(JSON.parse(String(row.data)) as Task);
     if (!next) return null;
-    const saved = await client.execute({
+    const snapshot = JSON.stringify(next);
+    const updateRow = {
       sql: `UPDATE tasks SET status = ?, updated_at = ?, data = ?, revision = revision + 1 WHERE id = ? AND revision = ?${guard}`,
-      args: [next.status, next.updatedAt, JSON.stringify(next), id, row.revision, ...guardArgs],
-    });
+      args: [next.status, next.updatedAt, snapshot, id, row.revision, ...guardArgs],
+    };
+    const answer = next.status === "completed" && !next.toolsBlocked
+      ? message?.parts.flatMap((part) => part.kind === "text" ? [part.text] : []).join("\n").trim() : undefined;
+    const saved = answer
+      ? (await client.batch([updateRow, taskMemory(next, answer, snapshot)], "write"))[0]
+      : await client.execute(updateRow);
     if (saved.rowsAffected) return next;
   }
 }
@@ -157,8 +164,8 @@ async function executeTask(id: string, signal: AbortSignal) {
     }, "running", `Attempt ${task.attempts + 1} started.`) : undefined);
     if (!task) return;
 
-    const current = (update: (task: Task) => Task | undefined, executingPlanId?: string) => change(id, (task) =>
-      active(task) && task.messageId === messageId ? update(task) : undefined, executingPlanId);
+    const current = (update: (task: Task) => Task | undefined, executingPlanId?: string, message?: ChatMessage | null) => change(id, (task) =>
+      active(task) && task.messageId === messageId ? update(task) : undefined, executingPlanId, message);
     const bot = await getBot(task.botId);
     if (!bot) {
       await current((task) => transition({ ...task, error: "Assigned bot was deleted." }, "failed", "Assigned bot was deleted."));
@@ -231,7 +238,7 @@ async function executeTask(id: string, signal: AbortSignal) {
       forgetConversation(conversationId);
     }
     const message = await latestMessage(task);
-    const finished = await current((task) => settle(task, message, message?.error ?? error ?? "The turn ended before it completed."));
+    const finished = await current((task) => settle(task, message, message?.error ?? error ?? "The turn ended before it completed."), undefined, message);
     if (finished?.status !== "queued") return;
   }
 }
@@ -245,7 +252,7 @@ export async function recoverTasks() {
       const reason = "Server restarted before the attempt completed.";
       const recovered = settle(latest, message, reason, true);
       return recovered.status === "queued" ? transition(transition(latest, "interrupted", reason), "queued", "Safe attempt requeued.") : recovered;
-    });
+    }, undefined, message);
   }
 }
 

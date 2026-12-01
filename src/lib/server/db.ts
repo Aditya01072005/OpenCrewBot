@@ -11,7 +11,7 @@ import { isApprovalMode } from "./tool-permissions";
 const g = globalThis as unknown as { __opencrewbotDb?: { url: string; schema?: number; client: Promise<Client> } };
 
 /** Bump when a table is added, so a hot-reloaded server re-runs the CREATE statements. */
-const SCHEMA_VERSION = 5;
+const SCHEMA_VERSION = 6;
 
 async function open(): Promise<Client> {
   const db = createClient({ url: APP_DB_URL });
@@ -27,6 +27,16 @@ async function open(): Promise<Client> {
       )`,
       "CREATE INDEX IF NOT EXISTS messages_by_conversation ON messages (conversation_id, created_at)",
       "CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, data TEXT NOT NULL)",
+      `CREATE TABLE IF NOT EXISTS memory_entries (
+        id TEXT PRIMARY KEY, scope TEXT NOT NULL, owner_id TEXT NOT NULL,
+        kind TEXT NOT NULL, content TEXT NOT NULL, normalized TEXT NOT NULL,
+        created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+        UNIQUE (scope, owner_id, normalized)
+      )`,
+      "CREATE INDEX IF NOT EXISTS memory_by_scope ON memory_entries (scope, owner_id, updated_at)",
+      "CREATE TABLE IF NOT EXISTS skills (id TEXT PRIMARY KEY, name_key TEXT NOT NULL UNIQUE, data TEXT NOT NULL)",
+      "CREATE TABLE IF NOT EXISTS agent_skills (bot_id TEXT NOT NULL, skill_id TEXT NOT NULL, PRIMARY KEY (bot_id, skill_id))",
+      "CREATE INDEX IF NOT EXISTS assignments_by_skill ON agent_skills (skill_id)",
       `CREATE TABLE IF NOT EXISTS tasks (
         id TEXT PRIMARY KEY,
         status TEXT NOT NULL,
@@ -161,7 +171,11 @@ export async function removeBotConnection(connection: string): Promise<void> {
 }
 
 export async function deleteBotRow(id: string): Promise<void> {
-  await (await db()).execute({ sql: "DELETE FROM bots WHERE id = ?", args: [id] });
+  await (await db()).batch([
+    { sql: "DELETE FROM agent_skills WHERE bot_id = ?", args: [id] },
+    { sql: "DELETE FROM memory_entries WHERE scope = 'agent' AND owner_id = ?", args: [id] },
+    { sql: "DELETE FROM bots WHERE id = ?", args: [id] },
+  ], "write");
 }
 
 // ── rooms ───────────────────────────────────────────────────────────────
@@ -186,7 +200,10 @@ export async function saveRoom(room: Room): Promise<void> {
 }
 
 export async function deleteRoomRow(id: string): Promise<void> {
-  await (await db()).execute({ sql: "DELETE FROM rooms WHERE id = ?", args: [id] });
+  await (await db()).batch([
+    { sql: "DELETE FROM memory_entries WHERE scope = 'room' AND owner_id = ?", args: [id] },
+    { sql: "DELETE FROM rooms WHERE id = ?", args: [id] },
+  ], "write");
 }
 
 // ── messages ────────────────────────────────────────────────────────────

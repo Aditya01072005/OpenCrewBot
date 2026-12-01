@@ -64,8 +64,12 @@ export function memoryForPrompt(botId: string): { text: string; truncated: boole
 
 export function appendMemory(botId: string, note: string, section?: string): string {
   const today = new Date().toISOString().slice(0, 10);
-  const line = `- ${note.trim().replace(/\n+/g, " ")} _(${today})_`;
+  const fact = redactSecrets(note.trim().replace(/\s+/g, " "));
+  const line = `- ${fact} _(${today})_`;
   let content = readMemory(botId).trimEnd();
+  if (!fact || content.split("\n").some((existing) =>
+    existing.replace(/^\s*[-*]\s+/, "").replace(/\s*_\(\d{4}-\d{2}-\d{2}\)_\s*$/, "")
+      .trim().replace(/\s+/g, " ").toLowerCase() === fact.toLowerCase())) return content;
   if (section) {
     const heading = `## ${section.trim()}`;
     const idx = content.split("\n").findIndex((l) => l.trim().toLowerCase() === heading.toLowerCase());

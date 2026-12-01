@@ -1,7 +1,7 @@
 // The tools a bot gets, from its settings. Names are short snake_case words
 // because open models pick tools by name more reliably that way.
 import type { ToolsInput } from "@mastra/core/agent";
-import { createTool, createCodeMode } from "@mastra/core/tools";
+import { createTool, createCodeMode, type ToolExecutionContext } from "@mastra/core/tools";
 import { createTavilyCrawlTool, createTavilyExtractTool, createTavilySearchTool } from "@mastra/tavily";
 import { QuickJsCodeModeTransport } from "@mastra/quickjs";
 import { z } from "zod";
@@ -11,23 +11,41 @@ import { publish } from "./bus";
 import { keys } from "./config";
 import { mcpServerNames } from "./connectors";
 import { CODE_MODE_TOOL, guardTool, toolPolicy, type ToolCheck } from "./tool-permissions";
+import { memoryKinds } from "../shared/knowledge";
+import { saveMemoryEntry } from "./knowledge";
 
-function memoryTools(botId: string): ToolsInput {
+type RoomForTool = (context: Pick<ToolExecutionContext, "requestContext"> | undefined) => string | undefined;
+
+function memoryTools(botId: string, roomFor?: RoomForTool): ToolsInput {
   return {
     memory_add: createTool({
       id: "memory_add",
       description:
-        "Save one durable fact to your MEMORY.md (a preference, a decision, something about the person or your ongoing work). One short line per call.",
+        "Save one private durable fact. Set kind for searchable memory, or omit it to write to MEMORY.md. Never save secrets.",
       inputSchema: z.object({
-        note: z.string().min(1).describe("The fact, as one short sentence."),
-        section: z.string().optional().describe("Optional heading to file it under, e.g. 'About the person' or 'Projects'."),
+        note: z.string().min(1).max(1500).describe("The fact, as one short sentence."),
+        section: z.string().max(80).optional().describe("Optional heading to file it under, e.g. 'About the person' or 'Projects'."),
+        kind: z.enum(memoryKinds).optional(),
       }),
-      execute: async ({ note, section }) => {
+      execute: async ({ note, section, kind }) => {
+        if (kind) return saveMemoryEntry({ scope: "agent", ownerId: botId }, { kind, content: note }, undefined, botId);
         appendMemory(botId, note, section);
         publish({ type: "memory-changed", botId });
         return { saved: true };
       },
     }),
+    ...(roomFor ? {
+      team_memory_add: createTool({
+        id: "team_memory_add",
+        description: "Propose saving a note to the current room's shared memory. Requires the person's approval. Never save secrets.",
+        inputSchema: z.object({ kind: z.enum(memoryKinds), note: z.string().min(1).max(1500) }),
+        execute: async ({ kind, note }, context) => {
+          const roomId = roomFor(context);
+          if (!roomId) throw new Error("Shared memory is available only in the active room.");
+          return saveMemoryEntry({ scope: "room", ownerId: roomId }, { kind, content: note }, undefined, botId);
+        },
+      }),
+    } : {}),
     memory_edit: createTool({
       id: "memory_edit",
       description:
@@ -59,7 +77,7 @@ export interface BotToolset {
   capabilities: string[];
 }
 
-export function buildTools(bot: Bot, mock = false, check?: ToolCheck): BotToolset {
+export function buildTools(bot: Bot, mock = false, check?: ToolCheck, roomFor?: RoomForTool): BotToolset {
   const tools: ToolsInput = {};
   const instructions: string[] = [];
   const capabilities: string[] = [];
@@ -71,7 +89,7 @@ export function buildTools(bot: Bot, mock = false, check?: ToolCheck): BotToolse
     capabilities.push("Web search is switched on for you, but no Tavily key is set yet, so you can't search right now. Say so if asked.");
   }
   if (bot.tools.memory) {
-    Object.assign(tools, memoryTools(bot.id));
+    Object.assign(tools, memoryTools(bot.id, roomFor));
   }
   if (check) {
     for (const [name, tool] of Object.entries(tools)) guardTool(name, tool, check);
@@ -141,6 +159,8 @@ export function toolLabel(name: string, args: unknown): { label: string; detail?
       return { label: "Crawled", detail: host(a.url) };
     case "memory_add":
       return { label: "Saved to memory", detail: String(a.note ?? "") };
+    case "team_memory_add":
+      return { label: "Save to room memory", detail: String(a.note ?? "") };
     case "memory_edit":
       return { label: "Updated memory" };
     case CODE_MODE_TOOL:

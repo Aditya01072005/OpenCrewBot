@@ -226,7 +226,7 @@ export function BotForm({ bot, onDone }: { bot?: Bot; onDone?: (bot: Bot) => voi
               checked={form.tools.webSearch}
               onChange={(v) => setTool("webSearch", v)}
             />
-            <Toggle label="Memory" hint="Reads and updates its own MEMORY.md." checked={form.tools.memory} onChange={(v) => setTool("memory", v)} />
+            <Toggle label="Memory" hint="Uses private notes in direct chats and tasks, and shared notes in rooms." checked={form.tools.memory} onChange={(v) => setTool("memory", v)} />
             <Toggle
               label="Code mode"
               hint="Writes one TypeScript function that calls several tools at once, in a sandbox."

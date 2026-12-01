@@ -12,6 +12,7 @@ export const COMPOSIO_TOOLS = [COMPOSIO_ACTION_TOOL, COMPOSIO_SCHEMA_TOOL, COMPO
 const features = new Map<string, keyof BotTools>([
   ["web_search", "webSearch"], ["read_page", "webSearch"], ["crawl_site", "webSearch"],
   ["memory_add", "memory"], ["memory_edit", "memory"],
+  ["team_memory_add", "memory"],
   [CODE_MODE_TOOL, "codeMode"], ["ask_user", "askUser"],
 ]);
 
@@ -20,6 +21,7 @@ export function isApprovalMode(value: unknown): value is ApprovalMode {
 }
 
 export function toolCategory(name: string): ToolCategory {
+  if (name === "team_memory_add") return "other";
   if (features.get(name) === "webSearch" || name === CODE_MODE_TOOL || name === "ask_user") return "read";
   if (name === COMPOSIO_SEARCH_TOOL || name === COMPOSIO_SCHEMA_TOOL) return "read";
   if (name.startsWith("mcp_") || name.startsWith("COMPOSIO_")) return "mcp";
@@ -35,8 +37,12 @@ export function categoryPolicy(mode: ApprovalMode, category: ToolCategory): "all
   return "ask";
 }
 
+export function toolFeature(name: string): keyof BotTools | undefined {
+  return name.startsWith("browser_") ? "browser" : features.get(name);
+}
+
 export function toolPolicy(bot: Bot, name: string): "allow" | "deny" | "ask" {
-  const feature = name.startsWith("browser_") ? "browser" : features.get(name);
+  const feature = toolFeature(name);
   if (feature && bot.tools?.[feature] !== true) return "deny";
   return categoryPolicy(bot.approval, toolCategory(name));
 }

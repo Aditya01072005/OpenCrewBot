@@ -1,5 +1,4 @@
 import type { Bot } from "@/lib/shared/types";
-import { memoryForPrompt } from "./memory-files";
 
 export function systemPrompt(bot: Bot, capabilities: string[], toolInstructions: string[]): string {
   const today = new Date().toLocaleDateString("en-US", { weekday: "long", year: "numeric", month: "long", day: "numeric" });
@@ -26,15 +25,9 @@ export function systemPrompt(bot: Bot, capabilities: string[], toolInstructions:
   if (capabilities.length) sections.push(`## What you can do\n${capabilities.map((c) => `- ${c}`).join("\n")}`);
 
   if (bot.tools.memory) {
-    const { text, truncated } = memoryForPrompt(bot.id);
     sections.push(
       [
-        "## Your memory (MEMORY.md)",
-        "These are your own notes from earlier conversations. Use them; don't recite them.",
-        "Save durable facts with memory_add (preferences, decisions, ongoing projects). Fix or remove stale lines with memory_edit. Never store passwords or keys.",
-        "",
-        text || "(empty so far)",
-        truncated ? "\n(MEMORY.md is longer than this; older lines are cut off. Tidy it with memory_edit.)" : "",
+        "Use memory_add for durable facts, and memory_edit for corrections to MEMORY.md. Never save passwords or keys.",
       ].join("\n"),
     );
   }
