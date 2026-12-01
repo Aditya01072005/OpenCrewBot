@@ -52,7 +52,8 @@ export async function buildConnectorTools(bot: Bot, clientId: string): Promise<C
       const connected = await composioTools(composioSlugs);
       Object.assign(tools, connected.tools);
       authorizeComposio = connected.authorize;
-      for (const name of Object.keys(connected.tools)) sources.set(name, composioSlugs.map((slug) => `composio:${slug}`));
+      for (const name of Object.keys(connected.tools)) sources.set(name, isComposioRead(name)
+        ? [`composio:${composioReads[name].app}`] : composioSlugs.map((slug) => `composio:${slug}`));
       capabilities.push(
         `Use the person's connected apps (${composioSlugs.map(appName).join(", ")}): find the right action with COMPOSIO_SEARCH_TOOLS, then run it with COMPOSIO_MULTI_EXECUTE_TOOL. Actions ask the person first unless you have full access. If an app isn't connected, tell them to connect it in Connections.`,
       );
@@ -89,3 +90,4 @@ export async function buildConnectorTools(bot: Bot, clientId: string): Promise<C
     },
   };
 }
+import { composioReads, isComposioRead } from "./composio-read";

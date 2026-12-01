@@ -311,12 +311,21 @@ export function routedModel(
 ) {
   async function* run(options: Options): AsyncGenerator<Part> {
     yield { type: "stream-start", warnings: [] };
-    const githubAnswer = options.providerOptions?.opencrewbot?.githubAnswer;
-    if (typeof githubAnswer === "string") {
-      yield { type: "text-start", id: "github" };
-      yield { type: "text-delta", id: "github", delta: githubAnswer };
-      yield { type: "text-end", id: "github" };
+    const verifiedAnswer = options.providerOptions?.opencrewbot?.verifiedAnswer;
+    if (typeof verifiedAnswer === "string") {
+      yield { type: "text-start", id: "verified" };
+      yield { type: "text-delta", id: "verified", delta: verifiedAnswer };
+      yield { type: "text-end", id: "verified" };
       yield { type: "finish", finishReason: "stop", usage: { inputTokens: undefined, outputTokens: undefined, totalTokens: undefined } };
+      return;
+    }
+    const call = options.providerOptions?.opencrewbot?.directCall;
+    if (call && typeof call === "object" && "name" in call && typeof call.name === "string" && "args" in call) {
+      if (!options.tools?.some((tool) => tool.type === "function" && tool.name === call.name)) {
+        throw new InferenceFailure("The selected connected read is unavailable.");
+      }
+      yield { type: "tool-call", toolCallId: randomUUID(), toolName: call.name, input: JSON.stringify(call.args) };
+      yield { type: "finish", finishReason: "tool-calls", usage: { inputTokens: undefined, outputTokens: undefined, totalTokens: undefined } };
       return;
     }
     let lastError = "";

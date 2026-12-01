@@ -13,6 +13,7 @@ import { mcpServerNames } from "./connectors";
 import { CODE_MODE_TOOL, guardTool, toolPolicy, type ToolCheck } from "./tool-permissions";
 import { memoryKinds } from "../shared/knowledge";
 import { saveMemoryEntry } from "./knowledge";
+import { composioReads, gmailRead, isComposioRead } from "./composio-read";
 
 type RoomForTool = (context: Pick<ToolExecutionContext, "requestContext"> | undefined) => string | undefined;
 
@@ -133,6 +134,10 @@ function composioAction(slug: string): string {
 
 export function toolLabel(name: string, args: unknown): { label: string; detail?: string } {
   const a = (args ?? {}) as Record<string, unknown>;
+  if (isComposioRead(name)) return {
+    label: composioReads[name].label,
+    detail: name === gmailRead ? String(a.subject ?? "") : `${a.start ?? ""} to ${a.end ?? ""}`,
+  };
   if (name.startsWith("COMPOSIO_")) {
     if (/SEARCH_TOOLS/.test(name)) {
       const queries = Array.isArray(a.queries) ? a.queries.map((q) => (q as { use_case?: string })?.use_case ?? q) : [];

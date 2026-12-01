@@ -6,9 +6,12 @@ import { randomUUID } from "node:crypto";
 import { Composio } from "@composio/core";
 import { MastraProvider } from "@composio/mastra";
 import type { ToolsInput } from "@mastra/core/agent";
+import { createTool } from "@mastra/core/tools";
+import { z } from "zod";
 import type { ComposioApp } from "@/lib/shared/types";
 import { getSetting, setSetting } from "./db";
 import { COMPOSIO_ACTION_TOOL, COMPOSIO_TOOLS, type ToolCheck } from "./tool-permissions";
+import { calendarRead, calendarReadInput, composioReads, formatComposioRead, gmailRead, gmailReadInput, isComposioRead } from "./composio-read";
 
 /** Shown first in the Connections panel; search finds the rest. */
 export const FEATURED_APPS = ["slack", "github", "gmail", "googlecalendar", "notion", "linear", "googledrive", "jira"];
@@ -112,16 +115,52 @@ export async function composioTools(slugs: string[]): Promise<{ tools: ToolsInpu
   }
   if (!pinned.size) return unavailable;
   const toolkits = [...pinned.keys()];
-  const session = await c.create(await userId(), {
+  const owner = await userId();
+  const session = await c.create(owner, {
     toolkits,
     connectedAccounts: Object.fromEntries(pinned),
     manageConnections: false,
   });
   const listed = (await session.tools()) as unknown as ToolsInput;
+  const executeRead = async (name: keyof typeof composioReads, args: Record<string, unknown>, signal?: AbortSignal) => {
+    const { app, action } = composioReads[name];
+    const connectedAccountId = pinned.get(app);
+    if (!connectedAccountId) throw new Error("No connected account is authorized for this read.");
+    const options = { signal };
+    const metadata = await c.tools.getRawComposioToolBySlug(action, undefined, options).catch(() => null);
+    if (!metadata || metadata.slug !== action || metadata.toolkit?.slug !== app ||
+      !metadata.version || metadata.version === "latest" || !metadata.inputParameters) {
+      throw new Error("Composio could not verify the configured read action and schema.");
+    }
+    let valid = false;
+    try {
+      valid = z.fromJSONSchema(metadata.inputParameters as Parameters<typeof z.fromJSONSchema>[0]).safeParse(args).success;
+    } catch { /* Unsupported metadata must fail closed. */ }
+    if (!valid) throw new Error("The Composio read arguments did not match the current tool schema.");
+    const result = await c.tools.execute(action, {
+      userId: owner, connectedAccountId, version: metadata.version, arguments: args,
+    }, options).catch(() => null);
+    if (result?.successful !== true || result.error) throw new Error("Composio read failed. No results were verified.");
+    return { answer: formatComposioRead(name, result.data) };
+  };
+  const direct: ToolsInput = {};
+  if (pinned.has("gmail")) direct[gmailRead] = createTool({
+    id: gmailRead, description: "Search Gmail by a subject phrase.", inputSchema: gmailReadInput,
+    execute: ({ subject }, context) => executeRead(gmailRead, {
+      query: `subject:"${subject}"`, max_results: 10, include_payload: false, verbose: false,
+    }, context.abortSignal),
+  });
+  if (pinned.has("googlecalendar")) direct[calendarRead] = createTool({
+    id: calendarRead, description: "Read events on the primary Google Calendar.", inputSchema: calendarReadInput,
+    execute: ({ start, end }, context) => executeRead(calendarRead, {
+      calendarId: "primary", timeMin: start, timeMax: end, maxResults: 10, singleEvents: true, orderBy: "startTime",
+      fields: "items(summary,start,end),nextPageToken",
+    }, context.abortSignal),
+  });
   return {
-    tools: Object.fromEntries(COMPOSIO_TOOLS.filter((name) => Object.hasOwn(listed, name)).map((name) => [name, listed[name]])),
+    tools: { ...Object.fromEntries(COMPOSIO_TOOLS.filter((name) => Object.hasOwn(listed, name)).map((name) => [name, listed[name]])), ...direct },
     authorize: async (name, args) => {
-      let targets = toolkits;
+      let targets = isComposioRead(name) ? [composioReads[name].app] : toolkits;
       if (name === COMPOSIO_ACTION_TOOL) {
         const calls = (args as { tools?: { tool_slug?: unknown }[] } | undefined)?.tools;
         if (!Array.isArray(calls) || !calls.length) throw new Error("Expected a batch of connected app actions.");

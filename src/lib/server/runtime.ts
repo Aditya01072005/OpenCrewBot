@@ -29,6 +29,7 @@ import type { Skill } from "../shared/knowledge";
 import { assignedSkills, skillAllows, skillSignature } from "./skills";
 import { asksForPreferences, relevantMemory } from "./knowledge";
 import { githubCommitAnswer, githubReadIntent } from "./github-read";
+import { composioReadIntent, isComposioRead } from "./composio-read";
 
 // ── shared state that must survive Next.js hot reloads ─────────────────
 
@@ -133,7 +134,9 @@ async function buildRuntime(bot: Bot, toolsBlocked: boolean): Promise<BotRuntime
   const mock = botProvider(bot) === "mock";
   const connectors = mock || toolsBlocked ? undefined
     : await buildConnectorTools(bot, `bot-${bot.id}-${Date.now()}`);
-  const policy = (target: Bot, name: string) => target.approval === "readonly" && bot.approval === "readonly" && connectors?.github.has(name)
+  const readOnlyTool = (name: string) => connectors?.github.has(name) ||
+    (isComposioRead(name) && connectors?.sources.has(name));
+  const policy = (target: Bot, name: string) => target.approval === "readonly" && bot.approval === "readonly" && readOnlyTool(name)
     ? "allow" : toolPolicy(target, name);
   const check: ToolCheck = async (name, args, context) => {
     const turnKey = context?.requestContext?.get("opencrewbotTurn");
@@ -146,6 +149,10 @@ async function buildRuntime(bot: Bot, toolsBlocked: boolean): Promise<BotRuntime
     if (folder.taskRun?.toolsBlocked) throw new Error("Tools are disabled for this task.");
     if (folder.githubRequired && (folder.githubAttempted || !folder.githubTools.has(name))) {
       throw new Error("Only the selected GitHub read tool is authorized for this request.");
+    }
+    if ((folder.composioRead || isComposioRead(name)) &&
+      (!folder.composioRead || !("name" in folder.composioRead) || folder.composioRead.name !== name || folder.composioAttempted)) {
+      throw new Error("This turn does not authorize that connected read.");
     }
     const sources = connectors?.sources.get(name);
     // Check the policy before making connector authorization calls and again after they return.
@@ -266,6 +273,17 @@ async function buildRuntime(bot: Bot, toolsBlocked: boolean): Promise<BotRuntime
         } else if (folder.githubRequired) {
           tools = undefined;
         }
+        const direct = folder.composioRead;
+        if (direct) {
+          if ("error" in direct) throw new Error(direct.error);
+          if (folder.composioAttempted && !folder.composioAnswer) throw new Error("Composio read failed. No results were verified.");
+          tools = folder.composioAnswer ? undefined : tools?.filter((tool) => tool.type === "function" && tool.name === direct.name);
+          if (!folder.composioAnswer && (!tools?.length || taskRun?.toolsBlocked)) {
+            throw new Error("The requested Composio read is unavailable or not permitted.");
+          }
+        } else {
+          tools = tools?.filter((tool) => tool.type !== "function" || !isComposioRead(tool.name));
+        }
         return (requireGitHub && task === "structured" ? routed(false) : model).doStream({
           ...options,
           prompt, tools: tools?.length ? tools : undefined,
@@ -281,7 +299,8 @@ async function buildRuntime(bot: Bot, toolsBlocked: boolean): Promise<BotRuntime
             ...(taskRun ? { requireComplete: true, answerEnvelope: taskRun.toolsBlocked } : {}),
             ...(requireGitHub ? { requireGitHub: true } : {}),
             ...(explicitCommit ? { githubCommit: explicitCommit } : {}),
-            ...(folder.githubAnswer ? { githubAnswer: folder.githubAnswer } : {}),
+            ...(folder.githubAnswer || folder.composioAnswer ? { verifiedAnswer: folder.githubAnswer ?? folder.composioAnswer! } : {}),
+            ...(direct && "name" in direct && !folder.composioAnswer ? { directCall: direct } : {}),
           } },
         });
       };
@@ -297,7 +316,7 @@ async function buildRuntime(bot: Bot, toolsBlocked: boolean): Promise<BotRuntime
     storage: state.storage,
     modes: [{ id: "chat", name: "Chat", metadata: { default: true } }],
     browser,
-    toolCategoryResolver: (name) => bot.approval === "readonly" && connectors?.github.has(name) ? "read" : toolCategory(name),
+    toolCategoryResolver: (name) => bot.approval === "readonly" && readOnlyTool(name) ? "read" : toolCategory(name),
     disableBuiltinTools: [
       "submit_plan",
       "task_write",
@@ -408,6 +427,9 @@ class TurnFolder {
   githubEvidence = false;
   githubAttempted = false;
   githubTools = new Set<string>();
+  composioRead?: ReturnType<typeof composioReadIntent>;
+  composioAttempted = false;
+  composioAnswer?: string;
   reasoning?: boolean;
   private outputStarted = false;
   private resolveDone!: (m: ChatMessage) => void;
@@ -469,6 +491,7 @@ class TurnFolder {
 
   private streamInto(kind: "text" | "reasoning", sourceId: string, delta: string) {
     if (this.githubRequired && !this.githubEvidence) return;
+    if (this.composioRead && !this.composioAnswer) return;
     if (kind === "text" && delta && !this.outputStarted) {
       this.outputStarted = true;
       this.taskRun?.phase("receiving-output");
@@ -583,6 +606,15 @@ class TurnFolder {
             }
           }
         }
+        if (this.composioRead && "name" in this.composioRead && this.composioRead.name === part.name) {
+          this.composioAttempted = true;
+          const result = event.result;
+          if (part.status === "done" && result && typeof result === "object" && "answer" in result && typeof result.answer === "string") {
+            this.composioAnswer = result.answer;
+          } else if (part.status === "done") {
+            part.status = "error";
+          }
+        }
         part.preview = toolPreview(event.result);
         part.sources = toolSources(event.result);
         this.emit(true);
@@ -617,6 +649,10 @@ class TurnFolder {
     if (error) this.message.error = error;
     if (status === "done" && this.githubRequired && !this.githubEvidence) {
       this.message.error = "No successful GitHub read was recorded. The requested results could not be verified.";
+      status = "error";
+    }
+    if (status === "done" && this.composioRead && !this.composioAnswer) {
+      this.message.error ??= "No successful Composio read was recorded.";
       status = "error";
     }
     if (this.taskRun && status === "done" && this.message.inference?.at(-1)?.status === "error") {
@@ -705,6 +741,7 @@ async function executeTurn({ bot, conversationId, content, taskText, route, task
   const github = githubReadIntent(taskText ?? content);
   folder.githubRequired = github.required;
   folder.githubCommit = github.commit;
+  if (!github.required) folder.composioRead = composioReadIntent(taskText ?? content, latest.connections, latest.approval === "readonly");
   folder.skills = await assignedSkills(latest.id);
   taskRun?.signal.throwIfAborted();
   if (!taskRun) folder.reasoning = reasoningOverride(taskText ?? content);
@@ -714,6 +751,7 @@ async function executeTurn({ bot, conversationId, content, taskText, route, task
 
   let unsubscribe: (() => void) | undefined;
   try {
+    if (folder.composioRead && botProvider(latest) === "mock") throw new Error("Connected reads are unavailable in mock mode.");
     const session = await sessionFor(latest, conversationId, taskRun?.toolsBlocked);
     if (taskRun?.signal.aborted || stopEpochOf(conversationId) !== epoch) {
       await folder.finish("stopped");
