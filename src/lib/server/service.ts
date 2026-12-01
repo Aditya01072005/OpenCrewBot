@@ -13,6 +13,7 @@ import { deleteWorkspace, writeMemory } from "./memory-files";
 import { forgetConversation, resetBot, runTurn, runningBots, stopConversation } from "./runtime";
 import { messagePreview } from "@/lib/shared/preview";
 import { roomConversationId, runRoom } from "./rooms";
+import { isApprovalMode } from "./tool-permissions";
 
 export { InputError };
 
@@ -23,6 +24,7 @@ const g = globalThis as unknown as { __opencrewbotBoot?: Promise<void> };
 export function boot(): Promise<void> {
   g.__opencrewbotBoot ??= (async () => {
     await sweepInterrupted();
+    await store.expireInterruptedApprovals();
     await seed();
   })();
   return g.__opencrewbotBoot;
@@ -122,14 +124,27 @@ function validateBot(input: Partial<BotInput>) {
   if (input.name !== undefined && !input.name.trim()) throw new InputError("A bot needs a name.");
   if (input.name && input.name.length > 40) throw new InputError("Keep the name under 40 characters.");
   if (input.instructions && input.instructions.length > 8000) throw new InputError("Instructions are limited to 8,000 characters.");
+  if (input.approval !== undefined && !isApprovalMode(input.approval)) {
+    throw new InputError("Invalid approval mode.");
+  }
+  if (input.tools !== undefined && (
+    !input.tools || typeof input.tools !== "object" || Array.isArray(input.tools) ||
+    Object.values(input.tools).some((enabled) => typeof enabled !== "boolean")
+  )) throw new InputError("Tool settings must be boolean.");
+  if (input.connections !== undefined && (
+    !Array.isArray(input.connections) || input.connections.some((id) => typeof id !== "string" || !/^(composio|mcp):[^:\s]+$/.test(id))
+  )) throw new InputError("Invalid bot connections.");
 }
 
 export async function createBot(input: BotInput): Promise<Bot> {
   validateBot(input);
+  const tools: Partial<Bot["tools"]> = input.tools ?? {};
   const bot: Bot = {
     ...input,
     id: randomUUID().slice(0, 8),
     name: input.name.trim(),
+    approval: input.approval ?? "ask",
+    tools: { webSearch: false, memory: false, codeMode: false, browser: false, askUser: false, ...tools },
     connections: input.connections ?? [],
     handle: await uniqueHandle(input.handle || input.name),
     createdAt: new Date().toISOString(),
@@ -150,6 +165,8 @@ export async function updateBot(id: string, patch: Partial<BotInput>): Promise<B
     id: bot.id,
     createdAt: bot.createdAt,
     tools: { ...bot.tools, ...(patch.tools ?? {}) },
+    approval: patch.approval ?? bot.approval,
+    connections: patch.connections ?? bot.connections,
     handle: patch.handle !== undefined || patch.name !== undefined ? await uniqueHandle(patch.handle || patch.name || bot.handle, id) : bot.handle,
   };
   await store.saveBot(next);

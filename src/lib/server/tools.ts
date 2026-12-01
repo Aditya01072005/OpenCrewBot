@@ -2,7 +2,6 @@
 // because open models pick tools by name more reliably that way.
 import type { ToolsInput } from "@mastra/core/agent";
 import { createTool, createCodeMode } from "@mastra/core/tools";
-import type { ToolCategory } from "@mastra/core/agent-controller";
 import { createTavilyCrawlTool, createTavilyExtractTool, createTavilySearchTool } from "@mastra/tavily";
 import { QuickJsCodeModeTransport } from "@mastra/quickjs";
 import { z } from "zod";
@@ -11,8 +10,7 @@ import { appendMemory, editMemory } from "./memory-files";
 import { publish } from "./bus";
 import { keys } from "./config";
 import { mcpServerNames } from "./connectors";
-
-export const CODE_MODE_TOOL = "execute_typescript";
+import { CODE_MODE_TOOL, guardTool, toolPolicy, type ToolCheck } from "./tool-permissions";
 
 function memoryTools(botId: string): ToolsInput {
   return {
@@ -61,7 +59,7 @@ export interface BotToolset {
   capabilities: string[];
 }
 
-export function buildTools(bot: Bot, mock = false): BotToolset {
+export function buildTools(bot: Bot, mock = false, check?: ToolCheck): BotToolset {
   const tools: ToolsInput = {};
   const instructions: string[] = [];
   const capabilities: string[] = [];
@@ -75,12 +73,15 @@ export function buildTools(bot: Bot, mock = false): BotToolset {
   if (bot.tools.memory) {
     Object.assign(tools, memoryTools(bot.id));
   }
+  if (check) {
+    for (const [name, tool] of Object.entries(tools)) guardTool(name, tool, check);
+  }
   if (bot.tools.codeMode) {
     // The program runs in a QuickJS (WebAssembly) isolate with no filesystem or
     // network; its only reach is the tools passed here, bridged back to the host.
-    const reachable = { ...tools };
+    const reachable = Object.fromEntries(Object.entries(tools).filter(([name]) => toolPolicy(bot, name) === "allow"));
     const codeMode = createCodeMode({ tools: reachable, timeout: 60_000 }, new QuickJsCodeModeTransport({ memoryLimitMb: 128 }));
-    tools[CODE_MODE_TOOL] = codeMode.tool;
+    tools[CODE_MODE_TOOL] = check ? guardTool(CODE_MODE_TOOL, codeMode.tool, check) : codeMode.tool;
     instructions.push(codeMode.instructions);
     capabilities.push(
       `Run TypeScript with ${CODE_MODE_TOOL} when a question needs several tool calls, filtering, or exact arithmetic; call the other tools from inside it with Promise.all.`,
@@ -94,29 +95,6 @@ export function buildTools(bot: Bot, mock = false): BotToolset {
     capabilities.push("The browser is switched on for you, but no Browserbase key is set yet, so browsing will fail. Say so if asked.");
   }
   return { tools, instructions, capabilities };
-}
-
-/** Which approval policy a tool falls under. Read and memory tools never ask;
- * acting in the browser does, unless the bot has Full access. */
-/** MCP tool names that only look things up. A heuristic over the tool's own name:
- * anything that doesn't read clearly as a lookup asks first. */
-const READ_ONLY_VERB = /^(get|list|search|read|fetch|find|view|show|describe|lookup|query)(_|$)/;
-
-export function toolCategory(toolName: string): ToolCategory | null {
-  if (["web_search", "read_page", "crawl_site", "ask_user", CODE_MODE_TOOL].includes(toolName)) return "read";
-  // Composio: looking up actions is free; running them ("multi execute", the remote workbench) asks.
-  if (toolName.startsWith("COMPOSIO_")) {
-    return /SEARCH_TOOLS|GET_TOOL_SCHEMAS|MANAGE_CONNECTIONS/.test(toolName) ? "read" : "mcp";
-  }
-  if (toolName.startsWith("mcp_")) {
-    const action = toolName.split("_").slice(2).join("_");
-    return READ_ONLY_VERB.test(action) ? "read" : "mcp";
-  }
-  if (toolName.startsWith("memory_")) return "edit";
-  if (toolName.startsWith("browser_")) {
-    return /snapshot|screenshot|scroll|wait|tabs|close|get_|read|extract|console/.test(toolName) ? "read" : "execute";
-  }
-  return "other";
 }
 
 // ── how tool calls look in chat ─────────────────────────────────────────

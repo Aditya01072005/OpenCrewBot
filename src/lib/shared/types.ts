@@ -1,6 +1,6 @@
 // Types shared by the server and the browser. Everything here is plain JSON.
 
-export type ApprovalMode = "ask" | "full";
+export type ApprovalMode = "readonly" | "ask" | "full";
 
 export const MODEL_PROVIDERS = ["ollama", "nebius", "compatible", "mock"] as const;
 export type ModelProvider = (typeof MODEL_PROVIDERS)[number];

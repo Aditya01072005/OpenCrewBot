@@ -3,6 +3,7 @@
 import { createClient, type Client } from "@libsql/client";
 import { APP_DB_URL } from "./config";
 import type { Bot, ChatMessage, ConversationId, Room } from "@/lib/shared/types";
+import { isApprovalMode } from "./tool-permissions";
 
 // Cached across hot reloads, together with the file it points at, so a
 // changed database path opens a fresh connection instead of reusing one
@@ -10,7 +11,7 @@ import type { Bot, ChatMessage, ConversationId, Room } from "@/lib/shared/types"
 const g = globalThis as unknown as { __opencrewbotDb?: { url: string; schema?: number; client: Promise<Client> } };
 
 /** Bump when a table is added, so a hot-reloaded server re-runs the CREATE statements. */
-const SCHEMA_VERSION = 2;
+const SCHEMA_VERSION = 3;
 
 async function open(): Promise<Client> {
   const db = createClient({ url: APP_DB_URL });
@@ -26,6 +27,16 @@ async function open(): Promise<Client> {
       )`,
       "CREATE INDEX IF NOT EXISTS messages_by_conversation ON messages (conversation_id, created_at)",
       "CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, data TEXT NOT NULL)",
+      `CREATE TABLE IF NOT EXISTS approval_audit (
+        request_id TEXT NOT NULL,
+        event TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        conversation_id TEXT NOT NULL,
+        bot_id TEXT NOT NULL,
+        message_id TEXT NOT NULL,
+        tool_category TEXT NOT NULL,
+        PRIMARY KEY (request_id, event)
+      )`,
       `CREATE TABLE IF NOT EXISTS conversations (
         id TEXT PRIMARY KEY,
         generation INTEGER NOT NULL DEFAULT 0,
@@ -35,6 +46,35 @@ async function open(): Promise<Client> {
     "write",
   );
   return db;
+}
+
+export async function auditApproval(
+  requestId: string,
+  event: "requested" | "approve" | "decline" | "expired" | "rejected",
+  message: Pick<ChatMessage, "id" | "conversationId" | "botId">,
+  category: ReturnType<typeof import("./tool-permissions").toolCategory>,
+) {
+  await (await db()).execute({
+    sql: `INSERT INTO approval_audit
+      (request_id, event, created_at, conversation_id, bot_id, message_id, tool_category)
+      VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    args: [requestId, event, new Date().toISOString(), message.conversationId, message.botId ?? "", message.id, category],
+  });
+}
+
+/** Startup invalidates approval gates held by the previous process. */
+export async function expireInterruptedApprovals(): Promise<void> {
+  await (await db()).execute({
+    sql: `INSERT INTO approval_audit
+      (request_id, event, created_at, conversation_id, bot_id, message_id, tool_category)
+      SELECT request_id, 'expired', ?, conversation_id, bot_id, message_id, tool_category
+      FROM approval_audit AS pending
+      WHERE event = 'requested' AND NOT EXISTS (
+        SELECT 1 FROM approval_audit AS resolved
+        WHERE resolved.request_id = pending.request_id AND resolved.event <> 'requested'
+      )`,
+    args: [new Date().toISOString()],
+  });
 }
 
 export function db(): Promise<Client> {
@@ -69,6 +109,7 @@ function normalizeBot(raw: Bot): Bot {
   return {
     ...raw,
     connections: raw.connections ?? [],
+    approval: isApprovalMode(raw.approval) ? raw.approval : raw.approval === undefined ? "ask" : "readonly",
   };
 }
 
@@ -88,6 +129,18 @@ export async function saveBot(bot: Bot): Promise<void> {
   await (await db()).execute({
     sql: "INSERT INTO bots (id, data) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET data = excluded.data",
     args: [bot.id, JSON.stringify(bot)],
+  });
+}
+
+/** Removing a connector must not overwrite concurrent changes to bot permissions. */
+export async function removeBotConnection(connection: string): Promise<void> {
+  await (await db()).execute({
+    sql: `UPDATE bots SET data = json_set(data, '$.connections', (
+      SELECT json_group_array(value) FROM json_each(bots.data, '$.connections') WHERE value <> ?
+    )) WHERE EXISTS (
+      SELECT 1 FROM json_each(bots.data, '$.connections') WHERE value = ?
+    )`,
+    args: [connection, connection],
   });
 }
 

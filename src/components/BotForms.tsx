@@ -248,8 +248,21 @@ export function BotForm({ bot, onDone }: { bot?: Bot; onDone?: (bot: Bot) => voi
             value={form.approval}
             onChange={(v) => set("approval", v)}
             options={[
-              { value: "ask", label: "Ask first", hint: "Browser actions wait for your OK." },
-              { value: "full", label: "Full access", hint: "Acts without asking." },
+              {
+                value: "readonly",
+                label: "Read only",
+                hint: "Blocks sensitive actions."
+              },
+              {
+                value: "ask",
+                label: "Ask first",
+                hint: "Sensitive actions require your approval."
+              },
+              {
+                value: "full",
+                label: "Full access",
+                hint: "Allows configured actions without routine approval."
+              },
             ]}
           />
         </Field>

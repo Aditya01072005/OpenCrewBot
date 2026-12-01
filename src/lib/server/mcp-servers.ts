@@ -101,10 +101,10 @@ export async function testServer(id: string): Promise<{ tools: number }> {
 }
 
 /** Tools from the given servers for one bot. The returned close() disconnects them. */
-export async function mcpTools(ids: string[], clientId: string): Promise<{ tools: ToolsInput; close: () => Promise<void>; errors: string[] }> {
+export async function mcpTools(ids: string[], clientId: string): Promise<{ tools: ToolsInput; sources: Map<string, string>; close: () => Promise<void>; errors: string[] }> {
   const servers = (await stored()).filter((s) => ids.includes(s.id));
-  if (servers.length === 0) return { tools: {}, close: async () => {}, errors: [] };
   const tools: ToolsInput = {};
+  const sources = new Map<string, string>();
   const errors: string[] = [];
   const clients: MCPClient[] = [];
   // One client per server, so one unreachable server doesn't take the others down.
@@ -112,10 +112,15 @@ export async function mcpTools(ids: string[], clientId: string): Promise<{ tools
     const client = clientFor([server], `${clientId}-${server.id}`);
     clients.push(client);
     try {
-      Object.assign(tools, await client.listTools());
+      const listed = await client.listTools();
+      for (const [name, tool] of Object.entries(listed)) {
+        if (!name.startsWith(`${serverKey(server.id)}_`)) continue;
+        tools[name] = tool;
+        sources.set(name, server.id);
+      }
     } catch (error) {
       errors.push(`${server.name}: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
-  return { tools, errors, close: async () => void (await Promise.all(clients.map((c) => c.disconnect().catch(() => {})))) };
+  return { tools, sources, errors, close: async () => void (await Promise.all(clients.map((c) => c.disconnect().catch(() => {})))) };
 }
