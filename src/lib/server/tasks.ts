@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
 import type { ChatMessage } from "../shared/types";
-import type { Task, TaskDetail, TaskStatus } from "../shared/tasks";
+import type { Task, TaskDetail, TaskPhase, TaskStatus } from "../shared/tasks";
 import { db, getBot, listMessages } from "./db";
 import { InputError } from "./errors";
+import { classifyTask, explicitlyToolFree } from "./model-routing";
 import { forgetConversation, runTurn, stopConversation } from "./runtime";
 
 const globalTasks = globalThis as typeof globalThis & { openCrewBotTaskRuns?: Map<string, AbortController> };
@@ -15,24 +16,29 @@ function transition(task: Task, status: TaskStatus, detail?: string): Task {
   const progress = { queued: 0, running: 25, "awaiting-approval": 50, completed: 100,
     failed: task.progress, cancelled: task.progress, interrupted: task.progress };
   return {
-    ...task, status, progress: status === "running" ? Math.max(progress.running, task.progress) : progress[status],
+    ...task, status, progress: status === "running" || status === "awaiting-approval"
+      ? Math.max(progress[status], task.progress) : progress[status],
     updatedAt: at,
     finishedAt: ["completed", "failed", "cancelled", "interrupted"].includes(status) ? at : undefined,
     history: [...task.history, { at, status, detail }],
   };
 }
 
-async function change(id: string, update: (task: Task) => Task | undefined): Promise<Task | null> {
+async function change(id: string, update: (task: Task) => Task | undefined, executingPlanId?: string): Promise<Task | null> {
   const client = await db();
+  const guard = executingPlanId ? " AND EXISTS (SELECT 1 FROM chief_plans WHERE id = ? AND status = 'executing')" : "";
+  const guardArgs = executingPlanId ? [executingPlanId] : [];
   // Compare and swap the task snapshot, checkpoints and history together.
   for (;;) {
-    const { rows: [row] } = await client.execute({ sql: "SELECT revision, data FROM tasks WHERE id = ?", args: [id] });
+    const { rows: [row] } = await client.execute({
+      sql: `SELECT revision, data FROM tasks WHERE id = ?${guard}`, args: [id, ...guardArgs],
+    });
     if (!row) return null;
     const next = update(JSON.parse(String(row.data)) as Task);
     if (!next) return null;
     const saved = await client.execute({
-      sql: "UPDATE tasks SET status = ?, updated_at = ?, data = ?, revision = revision + 1 WHERE id = ? AND revision = ?",
-      args: [next.status, next.updatedAt, JSON.stringify(next), id, row.revision],
+      sql: `UPDATE tasks SET status = ?, updated_at = ?, data = ?, revision = revision + 1 WHERE id = ? AND revision = ?${guard}`,
+      args: [next.status, next.updatedAt, JSON.stringify(next), id, row.revision, ...guardArgs],
     });
     if (saved.rowsAffected) return next;
   }
@@ -54,10 +60,18 @@ export async function getTask(id: string): Promise<TaskDetail | null> {
   return { task, message: await latestMessage(task) };
 }
 
-export async function createTask(input: { botId?: unknown; prompt?: unknown; maxAttempts?: unknown } | null): Promise<Task> {
+export async function createTask(
+  input: { botId?: unknown; prompt?: unknown; maxAttempts?: unknown } | null,
+  delegation?: { taskId: string; planId: string; routingText: string; toolFree?: boolean },
+): Promise<Task | null> {
   const botId = input?.botId;
   const prompt = typeof input?.prompt === "string" ? input.prompt.trim() : "";
+  const routingText = delegation?.routingText ?? prompt;
   const maxAttempts = input?.maxAttempts === undefined ? 3 : input.maxAttempts;
+  if (delegation) {
+    const existing = await getTask(delegation.taskId);
+    if (existing) return existing.task;
+  }
   if (typeof botId !== "string" || !await getBot(botId)) throw new InputError("Choose an existing bot.");
   if (!prompt || prompt.length > 20_000) throw new InputError("Enter a task between 1 and 20,000 characters.");
   if (typeof maxAttempts !== "number" || !Number.isInteger(maxAttempts) || maxAttempts < 1 || maxAttempts > 5) {
@@ -65,13 +79,20 @@ export async function createTask(input: { botId?: unknown; prompt?: unknown; max
   }
   const at = now();
   const task: Task = {
-    id: randomUUID(), botId, prompt, maxAttempts, status: "queued", progress: 0, createdAt: at, updatedAt: at,
+    id: delegation?.taskId ?? randomUUID(), planId: delegation?.planId, routingText: delegation?.routingText,
+    toolFree: delegation?.toolFree || explicitlyToolFree(routingText) || classifyTask(routingText) === "structured",
+    botId, prompt, maxAttempts,
+    status: "queued", progress: 0, createdAt: at, updatedAt: at,
     attempts: 0, attemptsSinceResume: 0, toolsBlocked: false, actions: [], history: [{ at, status: "queued" }],
   };
-  await (await db()).execute({
-    sql: "INSERT INTO tasks (id, status, updated_at, data) VALUES (?, ?, ?, ?)",
-    args: [task.id, task.status, at, JSON.stringify(task)],
+  const args = [task.id, task.status, at, JSON.stringify(task)];
+  const inserted = await (await db()).execute({
+    sql: delegation ? `INSERT INTO tasks (id, status, updated_at, data)
+      SELECT ?, ?, ?, ? FROM chief_plans WHERE id = ? AND status = 'executing'
+      ON CONFLICT(id) DO NOTHING` : "INSERT INTO tasks (id, status, updated_at, data) VALUES (?, ?, ?, ?)",
+    args: delegation ? [...args, delegation.planId] : args,
   });
+  if (!inserted.rowsAffected) return (await getTask(task.id))?.task ?? null;
   startTask(task.id);
   return task;
 }
@@ -88,6 +109,7 @@ export async function cancelTask(id: string): Promise<Task> {
 export async function resumeTask(id: string): Promise<Task> {
   const task = await change(id, (task) => {
     if (task.status !== "interrupted" && task.status !== "failed") return;
+    if (task.planId && task.status === "failed") return;
     const toolsBlocked = task.actions.length > 0;
     return transition({ ...task, attemptsSinceResume: 0, toolsBlocked, error: undefined }, "queued",
       toolsBlocked ? "Resumed with tools disabled to avoid repeating earlier actions." : "Resumed by user.");
@@ -130,11 +152,12 @@ async function executeTask(id: string, signal: AbortSignal) {
     const task = await change(id, (task) => task.status === "queued" ? transition({
       ...task, attempts: task.attempts + 1, attemptsSinceResume: task.attemptsSinceResume + 1,
       startedAt: task.startedAt ?? now(), error: undefined, messageId, conversationId,
+      attemptStartedAt: now(), phaseStartedAt: now(), phase: "preparing", firstOutputAt: undefined,
     }, "running", `Attempt ${task.attempts + 1} started.`) : undefined);
     if (!task) return;
 
-    const current = (update: (task: Task) => Task | undefined) => change(id, (task) =>
-      active(task) && task.messageId === messageId ? update(task) : undefined);
+    const current = (update: (task: Task) => Task | undefined, executingPlanId?: string) => change(id, (task) =>
+      active(task) && task.messageId === messageId ? update(task) : undefined, executingPlanId);
     const bot = await getBot(task.botId);
     if (!bot) {
       await current((task) => transition({ ...task, error: "Assigned bot was deleted." }, "failed", "Assigned bot was deleted."));
@@ -144,13 +167,33 @@ async function executeTask(id: string, signal: AbortSignal) {
     let waiting = false;
     let updates = Promise.resolve();
     let error: string | undefined;
+    let toolCalls = 0;
+    let inferences = 0;
+    let lastPhase: TaskPhase = "preparing";
     try {
       const previousActions = task.actions.map((action) => `- ${action.name}: ${action.outcome ?? "outcome unknown"}`).join("\n");
       const content = task.toolsBlocked ? `${task.prompt}\n\nThis task was resumed with tools disabled. Use these earlier execution checkpoints to summarize progress and identify anything still requiring verification. A tool returning does not prove the requested change succeeded.\n${previousActions}` : task.prompt;
       await runTurn({
-        bot, conversationId, content, taskText: task.prompt,
+        bot, conversationId, content, taskText: task.routingText ?? task.prompt,
         taskRun: {
-          messageId, signal, toolsBlocked: task.toolsBlocked,
+          messageId, signal, toolsBlocked: task.toolsBlocked || task.toolFree === true,
+          outputBudget: task.planId ? (task.toolFree ? 512 : 768) : 1024,
+          phase: (phase) => {
+            if (phase === lastPhase) return;
+            lastPhase = phase;
+            const at = now();
+            updates = updates.then(async () => {
+              await current((task) => ({
+                ...task, phase, phaseStartedAt: at, updatedAt: at,
+                firstOutputAt: task.firstOutputAt ?? (phase === "receiving-output" ? at : undefined),
+                progress: phase === "receiving-output" ? Math.max(65, task.progress) : task.progress,
+              }));
+            }).catch(console.error);
+          },
+          beforeInference: task.planId ? () => {
+            signal.throwIfAborted();
+            if (++inferences > 16) throw new Error("This delegated attempt reached its inference limit.");
+          } : undefined,
           waiting: (next) => {
             if (waiting === next) return;
             waiting = next;
@@ -160,11 +203,13 @@ async function executeTask(id: string, signal: AbortSignal) {
           },
           beforeTool: async (name) => {
             signal.throwIfAborted();
+            if (task.planId && ++toolCalls > 12) throw new Error("This delegated attempt reached its tool-call limit.");
             if (name === "ask_user") return;
             const action = { id: randomUUID(), name, messageId, startedAt: now() };
             const checkpoint = await current((task) => ({
               ...task, actions: [...task.actions, action], updatedAt: action.startedAt, progress: Math.max(50, task.progress),
-            }));
+              phase: "running-tool", phaseStartedAt: action.startedAt,
+            }), task.planId);
             if (!checkpoint) throw new Error("This task is no longer active.");
             signal.throwIfAborted();
             return async (outcome) => {
@@ -204,6 +249,9 @@ export async function recoverTasks() {
 }
 
 export async function startQueuedTasks() {
-  const { rows } = await (await db()).execute("SELECT id FROM tasks WHERE status = 'queued' ORDER BY updated_at");
+  const { rows } = await (await db()).execute(`SELECT id FROM tasks WHERE status = 'queued'
+    AND (json_extract(data, '$.planId') IS NULL OR EXISTS (
+      SELECT 1 FROM chief_plans WHERE id = json_extract(tasks.data, '$.planId') AND status = 'executing'
+    )) ORDER BY updated_at`);
   for (const row of rows) startTask(String(row.id));
 }

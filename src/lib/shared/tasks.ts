@@ -1,16 +1,24 @@
 import type { ChatMessage } from "./types";
 
 export type TaskStatus = "queued" | "running" | "awaiting-approval" | "completed" | "failed" | "cancelled" | "interrupted";
+export type TaskPhase = "preparing" | "waiting-for-model" | "generating" | "receiving-output" | "running-tool";
 
 export interface Task {
   id: string;
   botId: string;
+  planId?: string;
+  routingText?: string;
+  toolFree?: boolean;
   prompt: string;
   status: TaskStatus;
   progress: number;
   createdAt: string;
   updatedAt: string;
   startedAt?: string;
+  attemptStartedAt?: string;
+  firstOutputAt?: string;
+  phase?: TaskPhase;
+  phaseStartedAt?: string;
   finishedAt?: string;
   attempts: number;
   attemptsSinceResume: number;

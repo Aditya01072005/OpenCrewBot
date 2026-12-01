@@ -109,11 +109,12 @@ async function* ollama(model: string, options: Options): AsyncGenerator<Part> {
   const tools = options.tools?.flatMap((tool) => tool.type === "function" ? [{
     type: "function", function: { name: tool.name, description: tool.description, parameters: tool.inputSchema },
   }] : []);
-  const qwen = /^qwen3(?:[:_-]|$)/i.test(model);
+  const qwen = /(?:^|[/:_-])qwen3(?:[:_.-]|$)/i.test(model);
+  const think = options.providerOptions?.opencrewbot?.think;
   const messages = ollamaMessages(options.prompt);
   if (qwen) {
     const lastUser = messages.findLast((message) => message.role === "user");
-    if (lastUser) lastUser.content = `${lastUser.content}\n/no_think`;
+    if (lastUser && think !== true) lastUser.content = `${lastUser.content}\n/no_think`;
   }
   const base = (process.env.OLLAMA_BASE_URL || "http://127.0.0.1:11434").replace(/\/$/, "");
   const response = await fetch(`${base}/api/chat`, {
@@ -127,8 +128,8 @@ async function* ollama(model: string, options: Options): AsyncGenerator<Part> {
       messages,
       ...(tools?.length && options.toolChoice?.type !== "none" ? { tools } : {}),
       ...(options.responseFormat?.type === "json" ? { format: options.responseFormat.schema ?? "json" } : {}),
-      // Keep thinking in its own field on templates that generate it despite /no_think.
-      ...(qwen ? { think: true } : {}),
+      // Keep thinking separate on Qwen unless the caller requests a direct response.
+      ...(qwen || think === false ? { think: think === true } : {}),
       options: {
         num_predict: Math.min(options.maxOutputTokens ?? 2048, qwen ? 1536 : 2048),
         temperature: options.temperature ?? (qwen ? 0.1 : undefined),
@@ -143,7 +144,7 @@ async function* ollama(model: string, options: Options): AsyncGenerator<Part> {
   const calls: Part[] = [];
   for await (const line of lines(response.body)) {
     const chunk = ollamaChunk.parse(JSON.parse(line));
-    if (chunk.error) throw new Error("Ollama reported an inference error.");
+    if (chunk.error) throw new InferenceFailure("Ollama reported an inference error. Check its server log.");
     if (chunk.message?.content) {
       if (!text) yield { type: "text-start", id: "answer" };
       text = true;
@@ -155,7 +156,7 @@ async function* ollama(model: string, options: Options): AsyncGenerator<Part> {
       });
     }
     if (chunk.done) {
-      if (!text && calls.length === 0) throw new Error("Ollama returned no answer or tool call.");
+      if (!text && calls.length === 0) throw new InferenceFailure("Ollama returned no answer or tool call.");
       if (text) yield { type: "text-end", id: "answer" };
       yield* calls;
       yield {
@@ -167,10 +168,12 @@ async function* ollama(model: string, options: Options): AsyncGenerator<Part> {
       return;
     }
   }
-  throw new Error("Ollama stream ended before reporting completion.");
+  throw new InferenceFailure("Ollama stream ended before reporting completion.");
 }
 
-class RequestFailure extends Error {
+class InferenceFailure extends Error {}
+
+class RequestFailure extends InferenceFailure {
   readonly status: number;
 
   constructor(status: number) {
@@ -224,10 +227,14 @@ export type Attempt = ModelTarget & {
   input?: number;
   output?: number;
   latencyMs: number;
+  queueMs?: number;
+  firstOutputMs?: number;
+  error?: string;
   status: "ok" | "error";
 };
 
 const jsonObject = z.record(z.string(), z.unknown());
+const answerEnvelope = z.object({ answer: z.string().refine((answer) => Boolean(answer.trim())) });
 
 function tokenCount(value: unknown) {
   const count = typeof value === "object" && value !== null && "total" in value ? value.total : value;
@@ -242,40 +249,78 @@ export function routedModel(
   plan: ModelTarget[], structured: boolean, report: (attempt: Attempt) => void,
   invoke: (target: ModelTarget, options: Options) => AsyncGenerator<Part> =
     (target, options) => target.provider === "ollama" ? ollama(target.model, options) : remote(target, options),
+  onPhase?: (phase: "waiting-for-model" | "generating" | "receiving-output") => void,
 ) {
   async function* run(options: Options): AsyncGenerator<Part> {
     yield { type: "stream-start", warnings: [] };
+    let lastError = "";
     for (const target of plan) {
       for (let attempt = 0; attempt <= retries; attempt++) {
         const started = performance.now();
-        const deadline = AbortSignal.timeout(timeout);
-        const signal = options.abortSignal ? AbortSignal.any([options.abortSignal, deadline]) : deadline;
+        const withTimeout = () => options.abortSignal
+          ? AbortSignal.any([options.abortSignal, AbortSignal.timeout(timeout)]) : AbortSignal.timeout(timeout);
+        let signal = withTimeout();
+        let queueMs: number | undefined;
+        let requestStarted: number | undefined;
+        let firstOutputMs: number | undefined;
         let committed = false;
         let release: (() => void) | undefined;
         let usage: { input?: number; output?: number } = {};
         try {
-          if (target.provider === "ollama") release = await localSlot(signal);
+          if (target.provider === "ollama") {
+            onPhase?.("waiting-for-model");
+            release = await localSlot(signal);
+            queueMs = Math.round(performance.now() - started);
+            signal = withTimeout();
+          }
+          requestStarted = performance.now();
+          onPhase?.("generating");
           let json = "";
           let complete = false;
-          const request: Options = structured ? {
-            ...options, abortSignal: signal, tools: undefined, toolChoice: undefined, responseFormat: { type: "json" },
-          } : { ...options, abortSignal: signal };
+          const envelope = !structured && target.provider === "ollama" && options.providerOptions?.opencrewbot?.answerEnvelope === true;
+          const request: Options = { ...options, abortSignal: signal };
+          if (structured || envelope) {
+            request.tools = undefined;
+            request.toolChoice = undefined;
+            request.responseFormat = envelope
+              ? { type: "json", schema: {
+                type: "object", required: ["answer"], additionalProperties: false, properties: { answer: { type: "string" } },
+              } }
+              : options.responseFormat?.type === "json" ? options.responseFormat : { type: "json" };
+          }
+          if (envelope) {
+            const instruction = "Put only the deliverable in the JSON answer field. Omit all reasoning and commentary.";
+            const [first, ...rest] = options.prompt;
+            request.prompt = first?.role === "system"
+              ? [{ ...first, content: `${first.content}\n${instruction}` }, ...rest]
+              : [{ role: "system", content: instruction }, ...options.prompt];
+          }
           for await (const part of invoke(target, request)) {
+            if (firstOutputMs === undefined && (part.type === "text-delta" || part.type === "tool-call")) {
+              firstOutputMs = Math.round(performance.now() - requestStarted);
+              if (part.type === "text-delta") onPhase?.("receiving-output");
+            }
             if (part.type === "error") throw part.error;
             if (part.type === "finish") {
               complete = true;
               usage = { input: tokenCount(part.usage.inputTokens), output: tokenCount(part.usage.outputTokens) };
               const reason = finishReason(part.finishReason) as Extract<Part, { type: "finish" }>["finishReason"];
               if (reason === "error" || reason === "content-filter") throw new Error("Provider could not complete this inference.");
-              if (structured) {
-                if (reason === "length") throw new Error("Structured reply exceeded its output limit.");
-                const value = jsonObject.parse(JSON.parse(json));
+              if (reason === "length" && (structured || options.providerOptions?.opencrewbot?.requireComplete)) {
+                throw new InferenceFailure("The response reached its output token limit.");
+              }
+              if (structured || envelope) {
+                let text: string;
+                try {
+                  const value: unknown = JSON.parse(json);
+                  text = envelope ? answerEnvelope.parse(value).answer : JSON.stringify(jsonObject.parse(value), null, 2);
+                } catch { throw new InferenceFailure("The model returned invalid JSON."); }
                 yield { type: "text-start", id: "json" };
-                yield { type: "text-delta", id: "json", delta: JSON.stringify(value, null, 2) };
+                yield { type: "text-delta", id: "json", delta: text };
                 yield { type: "text-end", id: "json" };
               }
               committed = true;
-              report({ ...target, ...usage, latencyMs: Math.round(performance.now() - started), status: "ok" });
+              report({ ...target, ...usage, queueMs, firstOutputMs, latencyMs: Math.round(performance.now() - started), status: "ok" });
               yield {
                 ...part,
                 finishReason: reason,
@@ -286,7 +331,7 @@ export function routedModel(
               };
               break;
             }
-            if (structured) {
+            if (structured || envelope) {
               if (part.type === "text-delta") json += part.delta;
               if (json.length > 1_000_000) throw new Error("Structured reply exceeded its size limit.");
             } else if (part.type !== "stream-start" && part.type !== "response-metadata" && part.type !== "raw") {
@@ -297,17 +342,22 @@ export function routedModel(
           if (!complete) throw new Error("Provider returned an incomplete stream.");
           return;
         } catch (error) {
-          report({ ...target, ...usage, latencyMs: Math.round(performance.now() - started), status: "error" });
-          options.abortSignal?.throwIfAborted();
-          if (committed) throw new Error(`${target.provider}/${target.model} failed after streaming began.`);
           const status = (error as { statusCode?: number } | null)?.statusCode ?? (error instanceof RequestFailure ? error.status : undefined);
+          lastError = options.abortSignal?.aborted ? "Inference cancelled."
+            : signal.aborted ? requestStarted === undefined ? "Timed out waiting for a local Ollama slot." : "Model request timed out."
+              : status ? `HTTP ${status}${status === 404 && target.provider === "ollama" ? " (check that the model is installed)" : ""}.`
+                : error instanceof InferenceFailure ? error.message
+                  : error instanceof TypeError ? "Could not connect to the model provider." : "The provider returned an incomplete or invalid response.";
+          report({ ...target, ...usage, queueMs, firstOutputMs, latencyMs: Math.round(performance.now() - started), status: "error", error: lastError });
+          options.abortSignal?.throwIfAborted();
+          if (committed) throw new Error(`${target.provider}/${target.model} failed after streaming began. ${lastError}`);
           if (status && status < 500 && ![408, 429].includes(status)) break;
         } finally {
           release?.();
         }
       }
     }
-    throw new Error(`Live inference failed for ${plan.map(({ provider, model }) => `${provider}/${model}`).join(", ")}. Check provider configuration and availability.`);
+    throw new Error(`Live inference failed for ${plan.map(({ provider, model }) => `${provider}/${model}`).join(", ")}. ${lastError}`);
   }
 
   const stream = async (options: Options): Promise<Result> => {

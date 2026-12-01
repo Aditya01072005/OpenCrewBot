@@ -116,7 +116,10 @@ export interface ChatMessage {
   provider?: ModelProvider;
   modelTask?: ModelTask;
   usage?: { input: number; output: number; costUsd: number | null; latencyMs?: number };
-  inference?: (ModelTarget & { input?: number; output?: number; latencyMs: number; costUsd: number | null; status: "ok" | "error" })[];
+  inference?: (ModelTarget & {
+    input?: number; output?: number; latencyMs: number; queueMs?: number; firstOutputMs?: number;
+    error?: string; costUsd: number | null; status: "ok" | "error";
+  })[];
   route?: RouteNote;
   error?: string;
 }

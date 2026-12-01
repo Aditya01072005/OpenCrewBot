@@ -13,6 +13,7 @@ import type {
   RoomInput,
 } from "@/lib/shared/types";
 import type { Task, TaskDetail } from "@/lib/shared/tasks";
+import type { ChiefDetail, ChiefPlan } from "@/lib/shared/chief";
 
 async function call<T>(path: string, init?: RequestInit & { json?: unknown }): Promise<T> {
   const res = await fetch(path, {
@@ -38,6 +39,12 @@ export interface Bootstrap {
 }
 
 export const api = {
+  chiefPlans: () => call<{ plans: Pick<ChiefPlan, "id" | "objective" | "status" | "updatedAt">[] }>("/api/chief"),
+  chiefPlan: (id: string) => call<ChiefDetail>(`/api/chief/${id}`),
+  submitChiefPlan: (id: string, objective: string) =>
+    call<{ plan: ChiefPlan }>("/api/chief", { method: "POST", json: { id, objective } }),
+  cancelChiefPlan: (id: string) =>
+    call<{ plan: ChiefPlan }>(`/api/chief/${id}`, { method: "PATCH", json: { action: "cancel" } }),
   tasks: () => call<{ tasks: Task[] }>("/api/tasks"),
   task: (id: string) => call<TaskDetail>(`/api/tasks/${id}`),
   createTask: (botId: string, prompt: string) => call<{ task: Task }>("/api/tasks", { method: "POST", json: { botId, prompt } }),

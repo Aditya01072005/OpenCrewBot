@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { api } from "@/lib/client/api";
 import type { Task, TaskDetail, TaskStatus } from "@/lib/shared/tasks";
 import { MessageItem } from "./Message";
+import { TaskTiming } from "./TaskTiming";
 import { useApp } from "./OpenCrewBotApp";
 import { Button, Drawer, Field, inputClass } from "./ui";
 
@@ -82,7 +83,7 @@ export function TasksPanel({ onClose }: { onClose: () => void }) {
           const bot = state.bots.find((bot) => bot.id === task.botId);
           const open = task.id === selected;
           const current = open && detail?.task.id === task.id ? detail : undefined;
-          const canResume = task.status === "failed" || task.status === "interrupted";
+          const canResume = (task.status === "failed" && !task.planId) || task.status === "interrupted";
           const canCancel = ["queued", "running", "awaiting-approval", "interrupted"].includes(task.status);
           const control = (action: "cancel" | "resume") => submit(async () => {
             const { task: updated } = await api.controlTask(task.id, action);
@@ -98,6 +99,7 @@ export function TasksPanel({ onClose }: { onClose: () => void }) {
               {open && <div className="mt-3 space-y-3">
                 <p className="whitespace-pre-wrap break-words text-sm">{task.prompt}</p>
                 {task.error && <p className="text-sm text-mute">{task.error}</p>}
+                <TaskTiming task={current?.task ?? task} message={current?.message ?? null} />
                 {task.toolsBlocked && <p className="text-sm text-mute">Resumed with tools disabled. Check earlier tool outcomes before relying on them.</p>}
                 {(canCancel || canResume) && <div className="flex flex-wrap gap-2">
                   {canCancel && <Button size="sm" disabled={busy} onClick={() => void control("cancel")}>Cancel</Button>}

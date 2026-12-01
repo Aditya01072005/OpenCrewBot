@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import test from "node:test";
 
 test("approval and execution permissions with mocked Ollama, MCP, Composio and browser services", { timeout: 45_000 }, async (t) => {
@@ -23,6 +25,7 @@ test("approval and execution permissions with mocked Ollama, MCP, Composio and b
   const { answerQuestion, respondToApproval, runTurn, stopConversation } = await import("../src/lib/server/runtime.ts");
   const { toolCategory } = await import("../src/lib/server/tool-permissions.ts");
   const { subscribe } = await import("../src/lib/server/bus.ts");
+  const { submitChiefPlan, getChiefPlan } = await import("../src/lib/server/chief.ts");
 
   const mcp = await addServer({ name: "Mock", url: "https://mcp.test", token: "mock-secret-token" });
   const mcpName = `mcp_${mcp.id}_get_records`;
@@ -38,13 +41,20 @@ test("approval and execution permissions with mocked Ollama, MCP, Composio and b
   t.mock.method(AgentBrowser.prototype, "getTools", () => ({ browser_tabs: fakeTool("browser_tabs") }));
 
   const planned = new Map();
+  let chiefBotId;
   t.mock.method(globalThis, "fetch", async (url, init) => {
     assert.equal(String(url), "http://ollama.test/api/chat");
     const { messages } = JSON.parse(init.body);
     const user = messages.findLast((message) => message.role === "user");
     const entry = planned.get(user?.content.split("\n")[0]);
     let message = { content: "Finished." };
-    if (entry && !entry.sent) {
+    if (messages[0].content.startsWith("You are the Chief of Staff")) {
+      const { results } = JSON.parse(user.content.split("\n/no_think")[0]);
+      message = { content: JSON.stringify(results ? { response: "Approved action finished." } : {
+        summary: "Delegate one browser step.",
+        steps: [{ id: "browser", title: "Inspect tabs", instructions: "Check open tabs", botId: chiefBotId, dependsOn: [] }],
+      }) };
+    } else if (entry && !entry.sent) {
       entry.sent = true;
       await entry.beforeCall?.();
       message = { tool_calls: [{ function: { name: entry.name, arguments: entry.args } }] };
@@ -208,4 +218,27 @@ test("approval and execution permissions with mocked Ollama, MCP, Composio and b
   assert.ok(audit.some((row) => row.event === "rejected"));
   assert.deepEqual(audit.filter((row) => row.request_id === "interrupted-request").map((row) => row.event), ["requested", "expired"]);
   assert.doesNotMatch(JSON.stringify(audit), /test-private-argument|mock-secret|never execute/);
+
+  bot = await updateBot(bot.id, { approval: "ask", tools: { ...bot.tools, browser: true }, connections: [] });
+  chiefBotId = bot.id;
+  planned.set("Check open tabs", { name: "browser_tabs", args: { secret: "delegated-approval-test" } });
+  const chief = await submitChiefPlan({ id: randomUUID(), objective: "Check browser tabs" });
+  async function untilPlan(predicate) {
+    for (let index = 0; index < 200; index++) {
+      const detail = await getChiefPlan(chief.id);
+      if (predicate(detail)) return detail;
+      await delay(50);
+    }
+    assert.fail("Timed out waiting for the Chief's delegated approval.");
+  }
+  const planWithApproval = await untilPlan(({ tasks }) => tasks[0]?.task.status === "awaiting-approval" &&
+    tasks[0].message?.parts.some((part) => part.status === "awaiting-approval"));
+  const [{ task, message }] = planWithApproval.tasks;
+  assert.equal(executions.length, 2);
+  const approval = message.parts.find((part) => part.status === "awaiting-approval");
+  await respondToApproval(task.conversationId, bot.id, approval.toolCallId, true);
+  await untilPlan(({ plan }) => plan.status === "completed");
+  assert.equal(executions.length, 3);
+  assert.equal(executions.at(-1).name, "browser_tabs");
+  assert.equal((await getChiefPlan(chief.id)).tasks[0].task.actions[0].outcome, "returned");
 });

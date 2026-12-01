@@ -15,6 +15,7 @@ import { messagePreview } from "@/lib/shared/preview";
 import { roomConversationId, runRoom } from "./rooms";
 import { isApprovalMode } from "./tool-permissions";
 import { recoverTasks, startQueuedTasks } from "./tasks";
+import { startChiefWorker } from "./chief";
 
 export { InputError };
 
@@ -29,6 +30,7 @@ export function boot(): Promise<void> {
     await store.expireInterruptedApprovals();
     await seed();
     await startQueuedTasks();
+    startChiefWorker();
   })();
   return g.__opencrewbotBoot;
 }

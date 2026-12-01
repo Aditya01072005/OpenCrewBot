@@ -11,7 +11,7 @@ import type { Bot, ChatMessage, Part, Source } from "@/lib/shared/types";
 import { useApp } from "./OpenCrewBotApp";
 import { BotAvatar, Button, inputClass } from "./ui";
 
-const Markdown = memo(function Markdown({ text, offline = false }: { text: string; offline?: boolean }) {
+export const Markdown = memo(function Markdown({ text, offline = false }: { text: string; offline?: boolean }) {
   return (
     <div className="prose-chat text-[15px]">
       <ReactMarkdown

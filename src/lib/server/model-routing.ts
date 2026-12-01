@@ -22,7 +22,11 @@ export function classifyTask(text: string): ModelTask | undefined {
   if (/\b(?:search|research|look up|find sources|verify|fact.check)\b/i.test(text)) return "research";
 }
 
-export function modelPlan(bot: Bot, task?: ModelTask) {
+export function explicitlyToolFree(text: string): boolean {
+  return /(?:^|[.!?]\s+|\n)\s*(?:please\s+)?(?:do not use (?:any )?tools|no tools)(?=\s*(?:[.!?]|$))/i.test(text);
+}
+
+export function modelPlan(bot: Pick<Bot, "provider" | "model" | "taskModels" | "fallbackModels">, task?: ModelTask) {
   const provider = botProvider(bot);
   if (provider === "mock") return [];
   const primary = { provider, model: bot.model };

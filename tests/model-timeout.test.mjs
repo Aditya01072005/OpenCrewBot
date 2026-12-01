@@ -20,4 +20,6 @@ test("timed-out requests release the local slot and use the next live model", as
   }
   assert.deepEqual(attempts.map(({ model, status }) => [model, status]), [["slow", "error"], ["fallback", "ok"]]);
   assert.ok(attempts[0].latencyMs >= 80);
+  assert.match(attempts[0].error, /Model request timed out/);
+  assert.ok(attempts[1].queueMs >= 0);
 });

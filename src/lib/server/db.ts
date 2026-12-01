@@ -11,7 +11,7 @@ import { isApprovalMode } from "./tool-permissions";
 const g = globalThis as unknown as { __opencrewbotDb?: { url: string; schema?: number; client: Promise<Client> } };
 
 /** Bump when a table is added, so a hot-reloaded server re-runs the CREATE statements. */
-const SCHEMA_VERSION = 4;
+const SCHEMA_VERSION = 5;
 
 async function open(): Promise<Client> {
   const db = createClient({ url: APP_DB_URL });
@@ -35,6 +35,14 @@ async function open(): Promise<Client> {
         data TEXT NOT NULL
       )`,
       "CREATE INDEX IF NOT EXISTS tasks_by_status ON tasks (status, updated_at)",
+      `CREATE TABLE IF NOT EXISTS chief_plans (
+        id TEXT PRIMARY KEY,
+        status TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        revision INTEGER NOT NULL DEFAULT 0,
+        data TEXT NOT NULL
+      )`,
+      "CREATE INDEX IF NOT EXISTS chief_plans_by_status ON chief_plans (status, updated_at)",
       `CREATE TABLE IF NOT EXISTS approval_audit (
         request_id TEXT NOT NULL,
         event TEXT NOT NULL,

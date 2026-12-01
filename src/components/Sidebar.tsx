@@ -1,7 +1,7 @@
 "use client";
 
 import clsx from "clsx";
-import { ListTodo, MoreHorizontal, PanelLeft, Pin, Plug, Plus, Search, Settings, X } from "lucide-react";
+import { ClipboardList, ListTodo, MoreHorizontal, PanelLeft, Pin, Plug, Plus, Search, Settings, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "@/lib/client/api";
 import { timeLabel } from "@/lib/client/format";
@@ -294,6 +294,12 @@ export function Sidebar() {
       )}
 
       <ul className="min-h-0 flex-1 space-y-1 overflow-y-auto px-3 pb-4">
+        <li>
+          <button type="button" onClick={() => setPanel({ kind: "chief" })}
+            className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium hover:bg-hover">
+            <ClipboardList size={19} aria-hidden /> Chief of Staff
+          </button>
+        </li>
         {!state.loaded && <p className="px-3 py-6 text-sm text-mute">Loading…</p>}
         {rows.map((row) => (
           <RowItem key={`${row.kind}:${row.id}`} row={row} />

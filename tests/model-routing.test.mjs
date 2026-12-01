@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 process.env.OPENCREWBOT_MOCK = "0";
 process.env.OPENCREWBOT_MODEL_RETRIES = "1";
-const { classifyTask, modelPlan, modelSettings } = await import("../src/lib/server/model-routing.ts");
+const { classifyTask, explicitlyToolFree, modelPlan, modelSettings } = await import("../src/lib/server/model-routing.ts");
 const { concurrencyLimit, routedModel } = await import("../src/lib/server/inference.ts");
 
 const local = { provider: "ollama", model: "qwen3:4b" };
@@ -15,6 +15,8 @@ test("legacy models remain Nebius and task routes precede deduplicated live fall
   assert.equal(classifyTask("Please verify the claim"), "research");
   assert.equal(classifyTask("Debug this TypeScript"), "coding");
   assert.equal(classifyTask("Hello there"), undefined);
+  assert.equal(explicitlyToolFree("Draft a reply. Do not use tools."), true);
+  assert.equal(explicitlyToolFree('Explain the phrase "do not use tools".'), false);
   assert.deepEqual(modelPlan({ ...local, taskModels: { coding: cloud }, fallbackModels: [cloud, local] }, "coding"), [cloud, local]);
   assert.deepEqual(modelPlan({ ...local, provider: "mock", fallbackModels: [cloud] }), []);
   assert.equal(modelSettings.safeParse({ fallbackModels: [{ provider: "mock", model: "mock" }] }).success, false);
@@ -72,6 +74,24 @@ test("a provider error after visible output does not retry or start another mode
   assert.equal(attempts.length, 1);
 });
 
+test("a tool-free Ollama answer is unwrapped without modifying requested whitespace", async () => {
+  const answer = "  indented\nsecond line\n";
+  const attempts = [];
+  const model = routedModel([local], false, (item) => attempts.push(item), async function* (_target, options) {
+    assert.deepEqual(options.responseFormat.schema.required, ["answer"]);
+    assert.equal(options.tools, undefined);
+    yield { type: "text-delta", id: "text", delta: JSON.stringify({ answer }) };
+    yield finish;
+  });
+  const { stream } = await model.doStream({
+    prompt: [], providerOptions: { opencrewbot: { answerEnvelope: true, requireComplete: true } },
+  });
+  const parts = [];
+  for await (const part of stream) parts.push(part);
+  assert.equal(parts.find((part) => part.type === "text-delta").delta, answer);
+  assert.equal(attempts[0].status, "ok");
+});
+
 test("compatible provider streams Chat Completions with usage after a live fallback", async () => {
   let request;
   const server = createServer(async (req, res) => {
@@ -103,9 +123,10 @@ test("compatible provider streams Chat Completions with usage after a live fallb
     assert.equal(request.authorization, "Bearer test-key");
     assert.equal(request.body.model, cloud.model);
     assert.equal(request.body.stream_options?.include_usage, true);
-    assert.deepEqual(attempts.at(-1), {
-      ...cloud, status: "ok", input: 11, output: 8, latencyMs: attempts.at(-1).latencyMs,
-    });
+    const { firstOutputMs, queueMs, ...attempt } = attempts.at(-1);
+    assert.ok(firstOutputMs >= 0 && firstOutputMs <= attempt.latencyMs);
+    assert.equal(queueMs, undefined);
+    assert.deepEqual(attempt, { ...cloud, status: "ok", input: 11, output: 8, latencyMs: attempt.latencyMs });
   } finally {
     for (const [key, value] of Object.entries({
       OPENAI_COMPATIBLE_BASE_URL: previousUrl, OPENAI_COMPATIBLE_API_KEY: previousKey, NEBIUS_API_KEY: previousNebius,
