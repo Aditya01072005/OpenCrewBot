@@ -41,16 +41,24 @@ export function toolPolicy(bot: Bot, name: string): "allow" | "deny" | "ask" {
   return categoryPolicy(bot.approval, toolCategory(name));
 }
 
-export type ToolCheck = (name: string, args: unknown, context?: ToolExecutionContext) => Promise<void>;
+type ToolCheckpoint = (outcome: "returned" | "error") => Promise<void>;
+export type ToolCheck = (name: string, args: unknown, context?: ToolExecutionContext) => Promise<void | ToolCheckpoint>;
 
 /** Keep the Mastra tool instance, schemas and execute receiver intact. */
 export function guardTool<T extends ToolsInput[string]>(name: string, tool: T, check: ToolCheck): T {
   if (!("execute" in tool) || typeof tool.execute !== "function") throw new Error("Expected a server-side tool.");
   const execute = tool.execute.bind(tool) as (args: unknown, context?: ToolExecutionContext) => unknown;
   tool.execute = async (args: unknown, context?: ToolExecutionContext) => {
-    await check(name, args, context);
-    context?.abortSignal?.throwIfAborted();
-    return execute(args, context);
+    const checkpoint = await check(name, args, context);
+    let outcome: "returned" | "error" = "error";
+    try {
+      context?.abortSignal?.throwIfAborted();
+      const result = await execute(args, context);
+      outcome = "returned";
+      return result;
+    } finally {
+      await checkpoint?.(outcome);
+    }
   };
   return tool;
 }

@@ -14,6 +14,7 @@ import { forgetConversation, resetBot, runTurn, runningBots, stopConversation } 
 import { messagePreview } from "@/lib/shared/preview";
 import { roomConversationId, runRoom } from "./rooms";
 import { isApprovalMode } from "./tool-permissions";
+import { recoverTasks, startQueuedTasks } from "./tasks";
 
 export { InputError };
 
@@ -23,9 +24,11 @@ const g = globalThis as unknown as { __opencrewbotBoot?: Promise<void> };
 
 export function boot(): Promise<void> {
   g.__opencrewbotBoot ??= (async () => {
+    await recoverTasks();
     await sweepInterrupted();
     await store.expireInterruptedApprovals();
     await seed();
+    await startQueuedTasks();
   })();
   return g.__opencrewbotBoot;
 }

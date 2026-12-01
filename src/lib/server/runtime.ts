@@ -133,6 +133,8 @@ async function buildRuntime(bot: Bot): Promise<BotRuntime> {
       context?.requestContext?.get("opencrewbotTurnId") === folder.message.id &&
       state.folders.get(key(folder.message.conversationId, bot.id)) === folder;
     if (!folder || !active()) throw new Error("This tool call belongs to an inactive turn.");
+    folder.taskRun?.signal.throwIfAborted();
+    if (folder.taskRun?.toolsBlocked) throw new Error("Tools are disabled for this resumed task.");
     const sources = connectors?.sources.get(name);
     // Check the policy before making connector authorization calls and again after they return.
     const authorize = async () => {
@@ -154,6 +156,7 @@ async function buildRuntime(bot: Bot): Promise<BotRuntime> {
     if (name.startsWith("browser_") && !keys.browserbase()) throw new Error("The browser integration is unavailable.");
     const approved = folder.consumeApproval(context?.agent?.toolCallId, name, latest);
     if (toolPolicy(latest, name) === "ask" && !approved) throw new Error("This tool call requires approval.");
+    return folder.taskRun?.beforeTool(name);
   };
   const builtIn = buildTools(bot, mock, check);
   const capabilities = [...builtIn.capabilities, ...(connectors?.capabilities ?? [])];
@@ -235,7 +238,7 @@ async function runtimeFor(bot: Bot): Promise<BotRuntime> {
   return runtime;
 }
 
-async function sessionFor(bot: Bot, conversationId: ConversationId): Promise<Session> {
+async function sessionFor(bot: Bot, conversationId: ConversationId, toolsBlocked = false): Promise<Session> {
   const runtime = await runtimeFor(bot);
   const generation = await conversationGeneration(conversationId);
   const threadId = `${conversationId}:${bot.id}:${generation}`;
@@ -244,7 +247,7 @@ async function sessionFor(bot: Bot, conversationId: ConversationId): Promise<Ses
   if (cached && cached.thread.getId() === threadId) return cached;
   const session = await runtime.controller.createSession({ resourceId: OWNER_ID, scope: conversationId, threadId });
   for (const category of ["read", "edit", "other", "mcp", "execute"] as const) {
-    await session.permissions.setForCategory({ category, policy: categoryPolicy(bot.approval, category) });
+    await session.permissions.setForCategory({ category, policy: toolsBlocked ? "deny" : categoryPolicy(bot.approval, category) });
   }
   state.sessions.set(k, session);
   return session;
@@ -290,17 +293,19 @@ class TurnFolder {
   readonly permissions: string;
   private readonly started = performance.now();
   readonly requestContext = new RequestContext();
+  readonly taskRun?: TaskRun;
   private resolveDone!: (m: ChatMessage) => void;
   readonly done = new Promise<ChatMessage>((r) => (this.resolveDone = r));
   finished = false;
   stopping?: Promise<void>;
 
-  constructor(conversationId: ConversationId, bot: Bot, task?: ModelTask, route?: RouteNote) {
+  constructor(conversationId: ConversationId, bot: Bot, task?: ModelTask, route?: RouteNote, taskRun?: TaskRun) {
+    this.taskRun = taskRun;
     this.requestContext.set("opencrewbotTurn", key(conversationId, bot.id));
     this.permissions = permissionSignature(bot);
     const target = modelPlan(bot, task)[0];
     this.message = {
-      id: randomUUID(),
+      id: taskRun?.messageId ?? randomUUID(),
       conversationId,
       role: "bot",
       botId: bot.id,
@@ -334,6 +339,7 @@ class TurnFolder {
   private emit(persist = false) {
     publish({ type: "message", message: this.message });
     if (persist) void saveMessage(this.message);
+    if (persist) this.reportTaskWaiting();
   }
 
   private streamInto(kind: "text" | "reasoning", sourceId: string, delta: string) {
@@ -360,6 +366,13 @@ class TurnFolder {
   waitingOnPerson(): boolean {
     return this.message.parts.some(
       (p) => (p.kind === "tool" && p.status === "awaiting-approval") || (p.kind === "question" && p.answer === undefined),
+    );
+  }
+
+  reportTaskWaiting() {
+    this.taskRun?.waiting(
+      [...this.approvals.values()].some((approval) => approval.status === "pending" || approval.status === "claimed") ||
+      this.message.parts.some((p) => p.kind === "question" && p.answer === undefined),
     );
   }
 
@@ -500,6 +513,15 @@ export interface TurnRequest {
   content: string;
   taskText?: string;
   route?: RouteNote;
+  taskRun?: TaskRun;
+}
+
+interface TaskRun {
+  messageId: string;
+  signal: AbortSignal;
+  toolsBlocked: boolean;
+  waiting: (waiting: boolean) => void;
+  beforeTool: (name: string) => Promise<void | ((outcome: "returned" | "error") => Promise<void>)>;
 }
 
 /** Queue one turn for one bot in one conversation and resolve with its reply,
@@ -518,10 +540,11 @@ export function runTurn(request: TurnRequest): Promise<ChatMessage | null> {
   return next;
 }
 
-async function executeTurn({ bot, conversationId, content, taskText, route }: TurnRequest): Promise<ChatMessage> {
+async function executeTurn({ bot, conversationId, content, taskText, route, taskRun }: TurnRequest): Promise<ChatMessage> {
   const latest = (await getBot(bot.id)) ?? bot;
+  taskRun?.signal.throwIfAborted();
   const k = key(conversationId, latest.id);
-  const folder = new TurnFolder(conversationId, latest, classifyTask(taskText ?? content), route);
+  const folder = new TurnFolder(conversationId, latest, classifyTask(taskText ?? content), route, taskRun);
   const epoch = stopEpochOf(conversationId);
   state.folders.set(k, folder);
   await saveMessage(folder.message);
@@ -529,8 +552,8 @@ async function executeTurn({ bot, conversationId, content, taskText, route }: Tu
 
   let unsubscribe: (() => void) | undefined;
   try {
-    const session = await sessionFor(latest, conversationId);
-    if (stopEpochOf(conversationId) !== epoch) {
+    const session = await sessionFor(latest, conversationId, taskRun?.toolsBlocked);
+    if (taskRun?.signal.aborted || stopEpochOf(conversationId) !== epoch) {
       await folder.finish("stopped");
       return folder.message;
     }
@@ -598,6 +621,7 @@ export async function respondToApproval(
       await auditApproval(toolCallId, "rejected", folder.message, category);
       throw new InputError("Invalid or expired approval request.");
     }
+    folder.reportTaskWaiting();
   } catch (error) {
     pending.status = "closed";
     if (active()) release("decline");

@@ -12,6 +12,7 @@ import type {
   Room,
   RoomInput,
 } from "@/lib/shared/types";
+import type { Task, TaskDetail } from "@/lib/shared/tasks";
 
 async function call<T>(path: string, init?: RequestInit & { json?: unknown }): Promise<T> {
   const res = await fetch(path, {
@@ -37,6 +38,11 @@ export interface Bootstrap {
 }
 
 export const api = {
+  tasks: () => call<{ tasks: Task[] }>("/api/tasks"),
+  task: (id: string) => call<TaskDetail>(`/api/tasks/${id}`),
+  createTask: (botId: string, prompt: string) => call<{ task: Task }>("/api/tasks", { method: "POST", json: { botId, prompt } }),
+  controlTask: (id: string, action: "cancel" | "resume") =>
+    call<{ task: Task }>(`/api/tasks/${id}`, { method: "PATCH", json: { action } }),
   bootstrap: () => call<Bootstrap>("/api/bootstrap"),
   models: (refresh = false) => call<{ models: ModelOption[] }>(`/api/models${refresh ? "?refresh=1" : ""}`),
   createBot: (input: BotInput) => call<{ bot: Bot }>("/api/bots", { method: "POST", json: input }),
