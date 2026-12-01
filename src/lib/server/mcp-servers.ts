@@ -70,7 +70,15 @@ export async function removeServer(id: string): Promise<void> {
   );
 }
 
-function clientFor(servers: StoredServer[], id: string): MCPClient {
+function officialGitHub(url: string) {
+  const address = new URL(url);
+  return address.origin === "https://api.githubcopilot.com" && /^\/mcp(?:\/|$)/.test(address.pathname) &&
+    !address.username && !address.password && !address.search && !address.hash;
+}
+
+const githubReads = new Set(["list_branches", "list_commits", "get_commit", "get_file_contents"]);
+
+function clientFor(servers: StoredServer[], id: string, readonly = false): MCPClient {
   return new MCPClient({
     id,
     timeout: 30_000,
@@ -80,7 +88,13 @@ function clientFor(servers: StoredServer[], id: string): MCPClient {
         {
           url: new URL(s.url),
           requestInit: {
-            headers: { ...(s.headers ?? {}), ...(s.token ? { Authorization: `Bearer ${s.token}` } : {}) },
+            ...(readonly ? { redirect: "error" as const } : {}),
+            headers: {
+              ...Object.fromEntries(Object.entries(s.headers ?? {}).filter(([key]) =>
+                !readonly || key.toLowerCase() !== "x-mcp-readonly")),
+              ...(readonly ? { "X-MCP-Readonly": "true" } : {}),
+              ...(s.token ? { Authorization: `Bearer ${s.token}` } : {}),
+            },
           },
         },
       ]),
@@ -101,20 +115,27 @@ export async function testServer(id: string): Promise<{ tools: number }> {
 }
 
 /** Tools from the given servers for one bot. The returned close() disconnects them. */
-export async function mcpTools(ids: string[], clientId: string): Promise<{ tools: ToolsInput; sources: Map<string, string>; close: () => Promise<void>; errors: string[] }> {
+export async function mcpTools(ids: string[], clientId: string, readonly = false) {
   const servers = (await stored()).filter((s) => ids.includes(s.id));
   const tools: ToolsInput = {};
   const sources = new Map<string, string>();
   const errors: string[] = [];
+  const github = new Set<string>();
   const clients: MCPClient[] = [];
   // One client per server, so one unreachable server doesn't take the others down.
   for (const server of servers) {
-    const client = clientFor([server], `${clientId}-${server.id}`);
+    const trusted = officialGitHub(server.url);
+    if (readonly && !trusted) continue;
+    const client = clientFor([server], `${clientId}-${server.id}`, readonly);
     clients.push(client);
     try {
       const listed = await client.listTools();
       for (const [name, tool] of Object.entries(listed)) {
-        if (!name.startsWith(`${serverKey(server.id)}_`)) continue;
+        const prefix = `${serverKey(server.id)}_`;
+        if (!name.startsWith(prefix)) continue;
+        const read = trusted && githubReads.has(name.slice(prefix.length));
+        if (readonly && !read) continue;
+        if (read) github.add(name);
         tools[name] = tool;
         sources.set(name, server.id);
       }
@@ -122,5 +143,5 @@ export async function mcpTools(ids: string[], clientId: string): Promise<{ tools
       errors.push(`${server.name}: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
-  return { tools, sources, errors, close: async () => void (await Promise.all(clients.map((c) => c.disconnect().catch(() => {})))) };
+  return { tools, sources, github, errors, close: async () => void (await Promise.all(clients.map((c) => c.disconnect().catch(() => {})))) };
 }

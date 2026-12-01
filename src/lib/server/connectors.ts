@@ -29,6 +29,7 @@ export const mcpServerNames = (g.__opencrewbotMcpNames ??= new Map());
 export interface ConnectorToolset {
   tools: ToolsInput;
   sources: Map<string, string[]>;
+  github: Set<string>;
   authorize: ToolCheck;
   capabilities: string[];
   close: () => Promise<void>;
@@ -41,6 +42,7 @@ export async function buildConnectorTools(bot: Bot, clientId: string): Promise<C
   const mcpIds = bot.connections.filter((c) => c.startsWith("mcp:")).map((c) => c.slice("mcp:".length));
   const tools: ToolsInput = {};
   const sources = new Map<string, string[]>();
+  let github = new Set<string>();
   const capabilities: string[] = [];
   let close = async () => {};
   let authorizeComposio: ToolCheck | undefined;
@@ -64,7 +66,8 @@ export async function buildConnectorTools(bot: Bot, clientId: string): Promise<C
   if (mcpIds.length) {
     const servers = await listServers();
     for (const s of servers) mcpServerNames.set(s.id, s.name);
-    const result = await mcpTools(mcpIds, clientId);
+    const result = await mcpTools(mcpIds, clientId, bot.approval === "readonly");
+    github = result.github;
     Object.assign(tools, result.tools);
     for (const [name, id] of result.sources) sources.set(name, [`mcp:${id}`]);
     close = result.close;
@@ -76,7 +79,7 @@ export async function buildConnectorTools(bot: Bot, clientId: string): Promise<C
   }
 
   return {
-    tools, sources, capabilities, close,
+    tools, sources, github, capabilities, close,
     authorize: async (name, args) => {
       const ids = sources.get(name);
       if (!ids?.length) throw new Error("Unknown connector tool.");

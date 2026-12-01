@@ -77,7 +77,7 @@ function ollamaMessages(prompt: Options["prompt"]) {
     }
     const content = message.content.flatMap((part) => part.type === "text" ? [part.text] : []).join("");
     const calls = message.content.flatMap((part) => part.type === "tool-call" ? [{
-      function: { name: part.toolName, arguments: part.input },
+      function: { name: part.toolName, arguments: typeof part.input === "string" ? JSON.parse(part.input) : part.input },
     }] : []);
     return [{ role: message.role, content, ...(calls.length ? { tool_calls: calls } : {}) }];
   });
@@ -114,8 +114,31 @@ async function* ollama(model: string, options: Options): AsyncGenerator<Part> {
   }] : []) : undefined;
   const qwen = isQwen3(model);
   const think = options.providerOptions?.opencrewbot?.think === true;
-  const framed = qwen && options.responseFormat?.type !== "json" ? new QwenAnswer() : undefined;
+  const selectGitHub = qwen && options.providerOptions?.opencrewbot?.requireGitHub === true;
+  const commit = options.providerOptions?.opencrewbot?.githubCommit;
+  const listCommits = selectGitHub && commit && tools?.find((tool) => tool.function.name.endsWith("_list_commits"));
+  if (listCommits) {
+    // The request supplied all arguments. Send the same tool-call event as
+    // Ollama would; Mastra still validates, authorizes, and executes it.
+    yield { type: "tool-call", toolCallId: randomUUID(), toolName: listCommits.function.name, input: JSON.stringify(commit) };
+    yield { type: "finish", finishReason: "tool-calls", usage: { inputTokens: undefined, outputTokens: undefined, totalTokens: undefined } };
+    return;
+  }
+  const framed = qwen && !selectGitHub && options.responseFormat?.type !== "json" ? new QwenAnswer() : undefined;
   const messages = ollamaMessages(options.prompt);
+  const selection = selectGitHub ? {
+    type: "object", required: ["name", "arguments"], additionalProperties: false,
+    properties: {
+      name: { type: "string", enum: tools?.map(({ function: tool }) => tool.name) ?? [] },
+      arguments: { type: "object", additionalProperties: true },
+    },
+  } : undefined;
+  if (selection) {
+    if (!selection.properties.name.enum.length) throw new InferenceFailure("No permitted GitHub read tool is available.");
+    const instruction = `Select exactly one GitHub tool to perform the requested read. Use exact owner, repository, branch and path from the request. For a request for the latest commit on a branch use list_commits with sha set to that branch and perPage 1. Return only a JSON object with name and arguments. Available tools:\n${JSON.stringify(tools)}`;
+    if (messages[0]?.role === "system") messages[0].content = `${messages[0].content}\n${instruction}`;
+    else messages.unshift({ role: "system", content: instruction });
+  }
   if (framed) {
     const instruction = 'When a tool is needed, call it normally. Otherwise return only JSON with one "answer" string containing the final reply. Omit reasoning and thinking tags.';
     if (messages[0]?.role === "system") messages[0].content = `${messages[0].content}\n${instruction}`;
@@ -135,15 +158,15 @@ async function* ollama(model: string, options: Options): AsyncGenerator<Part> {
       model,
       stream: true,
       messages,
-      ...(tools?.length ? { tools } : {}),
+      ...(tools?.length && !selection ? { tools } : {}),
       // Ollama's grammar can suppress native tool calls. Use it on answer-only
       // requests, including recovery from an unframed response with no tool call.
-      ...(framed && !tools?.length ? { format: qwenAnswerSchema }
+      ...(selection ? { format: selection } : framed && !tools?.length ? { format: qwenAnswerSchema }
         : options.responseFormat?.type === "json" ? { format: options.responseFormat.schema ?? "json" } : {}),
       // Keep thinking separate on Qwen unless the caller requests a direct response.
       ...(qwen || options.providerOptions?.opencrewbot?.think === false ? { think } : {}),
       options: {
-        num_predict: Math.min(options.maxOutputTokens ?? 2048, qwen ? 1536 : 2048),
+        num_predict: Math.min(options.maxOutputTokens ?? 2048, selectGitHub ? 320 : qwen ? 1536 : 2048),
         temperature: options.temperature ?? (qwen ? 0.1 : undefined),
       },
     }),
@@ -153,25 +176,40 @@ async function* ollama(model: string, options: Options): AsyncGenerator<Part> {
     throw new RequestFailure(response.status);
   }
   let text = false;
+  let selected = "";
   const calls: Part[] = [];
   for await (const line of lines(response.body)) {
     const chunk = ollamaChunk.parse(JSON.parse(line));
     if (chunk.error) throw new InferenceFailure("Ollama reported an inference error. Check its server log.");
     // Ollama's separate message.thinking is intentionally excluded by the schema.
     const content = chunk.message?.content;
-    const answer = content && (framed ? framed.push(content) : content);
+    if (selection && content) {
+      selected += content;
+      if (selected.length > 16_384) throw new InferenceFailure("GitHub tool selection exceeded its size limit.");
+    }
+    const answer = !selection && content && (framed ? framed.push(content) : content);
     if (answer) {
       if (!text) yield { type: "text-start", id: "answer" };
       text = true;
       yield { type: "text-delta", id: "answer", delta: answer };
     }
     for (const call of chunk.message?.tool_calls ?? []) {
-      if (forceFrame) throw new InferenceFailure("Unexpected tool call during answer-only recovery.");
+      if (forceFrame || selection) throw new InferenceFailure("Unexpected native tool call in structured output.");
       calls.push({
         type: "tool-call", toolCallId: randomUUID(), toolName: call.function.name, input: JSON.stringify(call.function.arguments),
       });
     }
     if (chunk.done) {
+      if (selection) {
+        let call: { name: string; arguments: Record<string, unknown> };
+        try {
+          call = z.object({ name: z.string(), arguments: z.record(z.string(), z.unknown()) }).strict().parse(JSON.parse(selected));
+        } catch {
+          throw new InferenceFailure("Ollama did not select a GitHub read tool.");
+        }
+        if (!tools?.some((tool) => tool.function.name === call.name)) throw new InferenceFailure("Ollama selected an unavailable GitHub tool.");
+        calls.push({ type: "tool-call", toolCallId: randomUUID(), toolName: call.name, input: JSON.stringify(call.arguments) });
+      }
       if (framed && (text || calls.length === 0) && !framed.complete()) {
         throw new UnframedAnswer("Qwen did not return a complete framed answer.");
       }
@@ -273,6 +311,14 @@ export function routedModel(
 ) {
   async function* run(options: Options): AsyncGenerator<Part> {
     yield { type: "stream-start", warnings: [] };
+    const githubAnswer = options.providerOptions?.opencrewbot?.githubAnswer;
+    if (typeof githubAnswer === "string") {
+      yield { type: "text-start", id: "github" };
+      yield { type: "text-delta", id: "github", delta: githubAnswer };
+      yield { type: "text-end", id: "github" };
+      yield { type: "finish", finishReason: "stop", usage: { inputTokens: undefined, outputTokens: undefined, totalTokens: undefined } };
+      return;
+    }
     let lastError = "";
     for (const target of plan) {
       let forceAnswerFrame = false;
