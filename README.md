@@ -1,232 +1,144 @@
-<div align="center">
+﻿# OpenCrewBot 2.0
 
-<img src="docs/logo.svg" alt="OpenCrewBot mascot" width="96" height="96">
+OpenCrewBot 2.0 is a local-first AI workforce workspace for configuring agents, collaborating in rooms, and managing work from request through execution. Its goals are to make useful workflows runnable on a CPU-only machine, keep consequential actions under human control, and retain enough history to understand and recover interrupted work.
 
-# OpenCrewBot
+The dark workforce dashboard shows actual agent, task, approval, schedule, and integration data alongside recent activity and execution statistics. Dedicated views cover Agents, Conversations, Chief of Staff, Tasks, Schedules, Memory & Skills, Integrations, and Settings. Chats retain streamed replies, tool cards, approval controls, and model telemetry where available.
 
-### Your own team of AI bots, in one chat app.
+**Demo video** · [Link pending]
 
-**An open-source alternative to Grok Bot, on open models. Each bot has its own model, tools, memory and cloud browser.**
+## Assignment modules A–J
 
-Built with [Mastra](https://mastra.ai) and [Nebius Token Factory](https://tokenfactory.nebius.com) · [Get started](#get-started) · [Overview](#overview) · [Architecture](#architecture) · [Features](#features) · [Data and privacy](#data-and-privacy)
-
-![Next.js 16](https://img.shields.io/badge/Next.js-16-000000?logo=nextdotjs&logoColor=white)
-![Mastra](https://img.shields.io/badge/harness-Mastra-6d28d9)
-![Nebius Token Factory](https://img.shields.io/badge/models-Nebius%20Token%20Factory-e0ff4f?labelColor=0b0b0b)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
-[![Built by Studio1 team](https://img.shields.io/badge/built%20by-Studio1%20team-ff6b1a)](https://studio1hq.com)
-
-Run OpenCrewBot on your own machine. Use local Ollama, Nebius Token Factory, or a configurable OpenAI-compatible endpoint. Tavily, Browserbase, Composio and Jev are optional. Choose Mock to demo chat and local tools offline.
-
-</div>
-
----
-
-<div align="center">
-
-<table><tr><td>
-
-<img src="docs/screenshots/hero.png" alt="OpenCrewBot: a chat with Scout, a research bot, showing a web search, a sourced answer and a memory save, with the bot's details panel open" width="900">
-
-</td></tr></table>
-
-</div>
-
-_Ask, search, answer, remember. Scout searches the web with Tavily, answers with its sources, and saves a decision to its own `MEMORY.md`. Staged example content; the interface is real._
-
-## Overview
-
-OpenCrewBot treats AI as a messaging app. Every contact in the sidebar is a bot with its own persona, its own open-source model, its own tools and its own memory. Talk to one bot directly, or put several in a room and let them split the work.
-
-**A starting point, not a hosted product.** You run the app and bring your own keys. It's early: the [Features](#features) section says what's included and what has been verified so far.
-
-### Bots
-
-Give each bot a name, a role, instructions, a model and a set of tools. Each reply shows its tokens and cost.
-
-**Choose the provider and model in the bot's editor.** The Nebius picker includes suggestions, catalog search, capability flags and prices. Under **Task routing and fallbacks**, set overrides for research, coding and structured JSON. A matching override runs first, followed by the default model and up to three ordered live fallbacks.
-
-The details panel keeps a short summary of the bot, with the full editor one click away. Changes apply from the bot's next reply.
-
-### Rooms
-
-Put bots in a room and talk to all of them at once. @mention a bot to choose who answers, or `@everyone`. With no mention, an **Auto** room asks [Jev](https://typesafe.ai), TypeSafe's decision model, to pick the best bot in a few hundred milliseconds. If Jev isn't sure, the room's lead answers. A bot can @mention a teammate to hand work on, up to two hops.
-
-<div align="center">
-
-<table><tr><td>
-
-<img src="docs/screenshots/room.png" alt="The Studio room: Atlas, picked by Jev with 91% confidence, plans a launch and hands research to Scout and drafting to Quill" width="900">
-
-</td></tr></table>
-
-</div>
-
-_One message, three bots. Jev picks Atlas to answer, Atlas hands research to Scout and drafting to Quill. Staged example content._
-
-### Memory
-
-Each bot keeps its notes in one plain Markdown file, `data/workspaces/<botId>/MEMORY.md`. The first 200 lines load into the bot's prompt every turn. The bot adds and fixes lines with two small tools, `memory_add` and `memory_edit`, and you can read or edit the same file in the Memory tab, or in any editor. Anything that looks like a password, token or key is redacted before it's written.
-
-<div align="center">
-
-<table><tr><td>
-
-<img src="docs/screenshots/memory.png" alt="Scout's Memory tab showing its MEMORY.md, with notes about the person and decisions" width="900">
-
-</td></tr></table>
-
-</div>
-
-_The Memory tab is the file itself. The panel refreshes live when the bot writes to it._
-
-### Ask before acting
-
-On **Ask first**, a bot stops before each browser action and shows an approval card in chat. **Allow once** runs it; **Deny** skips it and the bot carries on. Bots can also pause to ask you a question, with suggested answers as buttons, and resume when you reply. **Full access** acts without asking.
-
-<div align="center">
-
-<table><tr><td>
-
-<img src="docs/screenshots/approval.png" alt="Quill asks to open tokenfactory.nebius.com in its browser and waits for Allow once or Deny" width="900">
-
-</td></tr></table>
-
-</div>
-
-_Nothing happens until you choose. Staged example content._
-
-### Tools
-
-| Tool | What it does | Powered by |
-| --- | --- | --- |
-| Web search | Search, read pages and crawl sites, with sources shown under the answer | [Tavily](https://tavily.com) via `@mastra/tavily` |
-| Memory | Read and update the bot's own `MEMORY.md` | Local files |
-| Code mode | The model writes one TypeScript function that calls several tools at once, so multi-step questions take one round trip | Mastra Code Mode, in a QuickJS (WebAssembly) sandbox |
-| Browser | A real cloud browser for pages that need clicks, forms or JavaScript. Watch it live from the chat and click in to take over | [Browserbase](https://www.browserbase.com) via Mastra `AgentBrowser` |
-| Ask me | Pause and ask you a question with a card in chat | Mastra `ask_user` |
-
-### Connections
-
-Give bots access to Slack, GitHub, Gmail, Notion and the rest of your tools. Open **Connections** from the plug icon in the sidebar:
-
-- **Apps via [Composio](https://composio.dev).** Click **Connect**, sign in on the app's own page, and come back. Composio handles each app's sign-in and tokens, with 1,000+ apps available through search.
-- **Your own MCP servers.** Add any remote MCP server by URL and token. There's a preset for GitHub's official server (`https://api.githubcopilot.com/mcp/`, with a personal access token). **Add and test** connects straight away and reports how many tools it offers.
-
-Then switch each connection on for the bots that should have it, in the bot's Details. Lookups run on their own; anything that changes something (sending a message, opening an issue) shows an approval card first, unless the bot has full access. Tokens stay on the server.
+| Module | Implementation |
+| --- | --- |
+| A · Multi-model intelligence | Per-agent Ollama, Nebius, OpenAI-compatible, or Mock provider. Research, coding, and structured-output overrides, bounded retries, ordered fallbacks, and inference telemetry. |
+| B · Permissions and approvals | Read only, Ask first, and Full access. Tool feature toggles, connector and skill restrictions, server-side authorization checks, and audited human decisions. |
+| C · Durable execution | SQLite-backed tasks with status, progress, attempts, checkpoints, results, and history. Supports cancellation, bounded retry, manual resume, and restart recovery. |
+| D · Chief of Staff | Converts objectives into structured plans, matches capabilities and skills, delegates dependent steps through durable tasks, and consolidates results. |
+| E · Dynamic agents and collaboration | Proposes specialized agents from natural-language objectives and creates them after approval. Supports room handoffs and shared task context with safeguards against duplicates and delegation loops. |
+| F · Memory and reusable skills | Searchable, editable agent-private and room-shared SQLite memory, per-agent Markdown memory, and assignable skills with tool restrictions. Recall uses bounded context, including when memory writes are disabled. |
+| G · GitHub MCP | Configurable remote MCP connection with per-agent access. Explicit latest-commit requests can dispatch the matching read tool directly and require execution evidence. |
+| H · Gmail and Google Calendar | Composio-backed read-only Gmail subject search and timezone-aware Calendar retrieval. Supported requests use validated arguments and format successful tool results directly. |
+| I · Scheduled workflows | Persistent one-time, daily, weekly, and interval schedules that enqueue durable tasks. Includes run history, pause/resume, Run now, overlap protection, and bounded catch-up. |
+| J · Workforce UI | Responsive dark dashboard, agent cards, organized navigation, dedicated management views, and readable chat, tool, and approval states. |
 
 ## Architecture
 
-### Mastra runs the bots
-
-OpenCrewBot doesn't build its own agent loop. Each bot gets a Mastra [`AgentController`](https://mastra.ai/docs/harness/agent-controller), and each conversation gets its own session. Mastra handles the model calls, thread history, tool approvals and question pauses. OpenCrewBot folds the controller's events into chat messages and streams them to the browser over one SSE connection.
-
-![Diagram](/public/image.png)
-
-Model and integration API keys stay on the server. Mock replies are scripted and labeled, and can use local memory and question cards. Mock turns skip external tools and room routing services.
-
-## Get started
-
-Use **Node.js 22.13 or newer** (developed on 24) and **pnpm**:
-
-```sh
-git clone https://github.com/Studio1-OSS/OpenCrewBot.git
-cd OpenCrewBot
-pnpm install
-cp .env.example .env
-pnpm dev
+```mermaid
+flowchart LR
+    UI["Next.js workforce UI"] <-->|"HTTP API and SSE"| API["Next.js route handlers"]
+    API --> Chief["Chief of Staff"]
+    API --> Tasks["Durable task worker"]
+    API --> Runtime["Mastra AgentController and sessions"]
+    Chief --> Tasks
+    Scheduler["Schedule worker"] --> Tasks
+    Tasks --> Runtime
+    Runtime --> Models["Ollama, Nebius, compatible endpoint, or Mock"]
+    Runtime --> Policy["Tool permissions, connector checks, and human approvals"]
+    Policy --> Tools["GitHub MCP, Composio, and optional tools"]
+    API --> Store[("App SQLite")]
+    Chief --> Store
+    Scheduler --> Store
+    Tasks --> Store
+    Policy --> Store
+    Runtime --> Memory["Mastra SQLite threads and agent MEMORY.md"]
+    Runtime --> Store
 ```
 
-Open **http://localhost:3000**. On first run OpenCrewBot creates three bots (Scout for research, Quill for writing, Atlas for planning) and a room called Studio.
+**Stack.** Next.js 16, React 19, TypeScript, Tailwind CSS, Mastra, SQLite via libSQL, Zod, Server-Sent Events, and the Node.js test runner. Local data lives under `OPENCREWBOT_DATA_DIR` in the app database, Mastra database, and agent workspace files.
 
-New bots default to `qwen3:4b` on Ollama at `http://127.0.0.1:11434`. Start Ollama and run `ollama pull qwen3:4b` before using that default. Existing bots without a provider keep their Nebius model. Add settings to `.env`, then restart `pnpm dev`.
+**Hardware.** A Windows laptop with a modern multicore CPU, 16 GB RAM, and several GB of free disk space for the model, dependencies, and local data is a practical starting point. A discrete GPU is optional. CPU latency depends on prompt size, model load, and concurrent work.
 
-| Variable | What it turns on |
+## Windows setup
+
+1. Install Git, Node.js 24 LTS, pnpm 11 (the repository pins 11.21.0), and Ollama for Windows. Check `git --version`, `node --version`, `pnpm --version`, and `ollama --version` in a new PowerShell terminal.
+2. Clone the submission branch and install dependencies.
+
+   ```powershell
+   git clone --branch opencrewbot-2.0 https://github.com/Aditya01072005/OpenCrewBot.git
+   Set-Location OpenCrewBot
+   pnpm install --frozen-lockfile
+   Copy-Item .env.example .env
+   ```
+
+3. Start the Ollama desktop app or run `ollama serve` in a separate terminal if the server is stopped. Pull and verify the model.
+
+   ```powershell
+   ollama pull qwen3:4b
+   ollama list
+   ```
+
+4. Set the local values below in `.env`, run `pnpm dev`, and open `http://localhost:3000`. In **Agents → Configure**, select **Ollama** and `qwen3:4b`. New agents default to this pairing. Keep concurrency at one on CPU and restart the app after changing environment variables.
+5. To serve a production build locally, run `pnpm build` followed by `pnpm start`.
+
+### Environment variables
+
+Start with these values. Leave optional keys blank until you need the corresponding service.
+
+```dotenv
+OLLAMA_BASE_URL=http://127.0.0.1:11434
+OLLAMA_CONCURRENCY=1
+OPENCREWBOT_MOCK=0
+OPENCREWBOT_TIMEZONE=Asia/Kolkata
+OPENCREWBOT_DATA_DIR=./data
+OPENCREWBOT_MODEL_TIMEOUT_MS=180000
+OPENCREWBOT_MODEL_RETRIES=1
+
+NEBIUS_API_KEY=
+OPENAI_COMPATIBLE_BASE_URL=
+OPENAI_COMPATIBLE_API_KEY=
+COMPOSIO_API_KEY=
+TAVILY_API_KEY=
+BROWSERBASE_API_KEY=
+TYPESAFE_API_KEY=
+```
+
+Use an IANA timezone for schedules and Calendar. Missing or invalid settings fall back to UTC. Set `OPENCREWBOT_MOCK=1` for offline demonstrations with explicitly labeled scripted replies. See [the configuration template](.env.example) for optional pricing, browser session, and room-routing settings. Keep `.env` and the data directory private.
+
+### Integrations
+
+- **GitHub MCP.** Open **Integrations → MCP servers**, select **Use GitHub preset**, and enter a GitHub token restricted to the demo repository and the minimum read permissions needed. The preset uses `https://api.githubcopilot.com/mcp/`. Save and test the server, then enable that connection in the demo agent’s configuration and select **Read only**. Tool discovery confirms availability. A completed tool card and returned result confirm execution.
+- **Gmail and Google Calendar.** Set `COMPOSIO_API_KEY` in `.env` and restart. In **Integrations**, search for Gmail and Google Calendar separately, choose **Connect**, and complete each consent flow with a demo account. Enable each connection on a **Read only** agent. Use a quoted Gmail subject or a Calendar date such as `today`, `tomorrow`, or `YYYY-MM-DD`. The direct reads support Gmail subject and sender metadata and Calendar event titles, start/end times, and all-day dates.
+
+## Execution, memory, and security
+
+- **Durable tasks.** The worker records lifecycle transitions and external tool checkpoints. Restart recovery requeues safe attempts. When a checkpoint indicates an external action may have run, manual resume disables tools to avoid repeating it.
+- **Memory.** Use **Memory & Skills** to search and edit private agent or shared room records, and agent settings to maintain `MEMORY.md`. Retrieval is scoped and bounded. Treat memory and task results as sensitive because relevant context can be sent to the configured inference provider.
+- **Schedules.** Daily and weekly schedules follow the saved timezone and intervals use elapsed time with a 15-minute minimum. The single-process worker checks every 15 seconds. It can enqueue one overdue run per schedule after downtime and skips occurrences that would overlap an active run. Scheduled non-read actions require human approval even for Full access agents.
+- **Security.** Approval decisions authorize a specific active tool call and are audited. Read-only integrations restrict changes and verify tool results. Secrets stay server-side, including saved MCP credentials. The app binds to loopback by default, checks host and origin on its API, and assumes one local owner. Configure a dedicated demo account and avoid exposing the server or sharing its data directory.
+
+## Seven end-to-end demonstrations
+
+Use synthetic data and hide configuration, account identifiers, and unrelated records when recording.
+
+1. **Dashboard and local chat.** Create a Qwen3 agent from Overview, open its chat, send a short prompt, and check the provider/model and timing when reported.
+2. **Approval and task control.** Set a GitHub-connected demo agent to **Ask first**. Queue the read-only lookup from scenario 5 in **Tasks**, decline its approval card, and check the task history for the outcome. Cancel a separate waiting task.
+3. **Chief of Staff and specialists.** Submit an objective with dependent steps. Review the plan, follow task handoffs and the consolidated result, then request a specialist and review its proposal before approving creation.
+4. **Persistent memory and skills.** Save a synthetic preference to a newly created agent, assign a skill, restart, and ask the same agent to recall the preference. Check that another agent cannot recall the private entry.
+5. **GitHub MCP.** Ask “Retrieve the latest commit SHA and commit message from Aditya01072005/OpenCrewBot on branch opencrewbot-2.0 using GitHub MCP.” Compare the returned SHA with the repository and check the completed tool card.
+6. **Gmail and Calendar.** Search for Gmail emails with subject `"Demo meeting notes"`, then separately ask to list Google Calendar events tomorrow. Check metadata and timezone against the demo account. Use a harmless mixed-change request in Read only mode to demonstrate rejection.
+7. **Scheduled recovery.** Create a one-time schedule due during a brief server shutdown. Restart after the due time and check that History shows one run. Create a recurring schedule and demonstrate Pause, Resume, and Run now.
+
+## Verification
+
+| Check | Result |
 | --- | --- |
-| `NEBIUS_API_KEY` | Required for [Nebius Token Factory](https://tokenfactory.nebius.com) models. |
-| `OLLAMA_BASE_URL`, `OLLAMA_CONCURRENCY` | Ollama base URL and maximum parallel requests. Default concurrency is 1 per app process. |
-| `OPENAI_COMPATIBLE_BASE_URL`, `OPENAI_COMPATIBLE_API_KEY` | Chat Completions base URL (usually ending in `/v1`) and optional bearer key. One compatible endpoint per installation. |
-| `OPENAI_COMPATIBLE_INPUT_PER_M`, `OPENAI_COMPATIBLE_OUTPUT_PER_M` | Optional USD prices per million input and output tokens for the compatible endpoint. |
-| `OPENCREWBOT_MODEL_TIMEOUT_MS`, `OPENCREWBOT_MODEL_RETRIES` | Per-attempt deadline (default 180,000 ms) and additional attempts per model (default 1, maximum 2). |
-| `OPENCREWBOT_MOCK` | Set to `1` to force offline mock mode for the installation. |
-| `TAVILY_API_KEY` | Web search, page reading and site crawls. |
-| `BROWSERBASE_API_KEY` | Cloud browsers for bots with the Browser tool. |
-| `BROWSERBASE_PROJECT_ID` | Optional. Inferred from the key when empty. |
-| `BROWSERBASE_SESSION_MINUTES` | Optional cap on one browser session (default 15). |
-| `COMPOSIO_API_KEY` | Connected apps (Slack, GitHub, Gmail, Notion and more) through [Composio](https://platform.composio.dev). |
-| `TYPESAFE_API_KEY` | Jev routing in Auto rooms. Without it, the room's lead answers. |
-| `JEV_MODEL` | Jev model id (default `jev-latest`). |
-| `OPENCREWBOT_DATA_DIR` | Where data lives (default `./data`). |
-| `OPENCREWBOT_ALLOWED_HOSTS` | Extra host names the API answers to, comma-separated. Only for deliberate setups behind your own sign-in. |
+| `pnpm test` | 21 tests · 20 passed · 0 failed · 1 optional live Ollama test skipped |
+| `pnpm lint` | Passed |
+| `pnpm exec tsc --noEmit` | Passed |
+| `pnpm build` | Passed |
+| `git diff --check` | Passed |
 
-Select **Mock (offline)** on a bot to try `remember that I like short answers` and `ask me something` without a model server. Live model errors are shown in chat after the configured live models are exhausted. Retry and fallback are allowed before reply content or a tool call streams.
+The standard suite exercises real application logic with temporary SQLite databases and subprocess restarts. Provider and connector tests use mock inference or fixture responses. GitHub’s chat API test verifies dispatch and evidence against a fixture MCP server. Gmail and Calendar tests cover successful reads, failures, and write rejection with mocked Composio. A previous production-server smoke check covered navigation at 1440 px and 390 px and streamed chat with mock inference.
 
-Use `/json` to request a JSON object, for example `/json Return an object with a summary field`. The app buffers and validates JSON before displaying it. Structured turns skip tools. Normal turns stream text and retain their tool settings. Ollama requests ask Qwen3 for a direct answer, discard its separate thinking stream, and give thinking plus output a 1,536-token budget.
+Live Ollama, GitHub, Gmail, and Calendar were outside this submission verification run. Follow the demos above for account-specific validation. To run the optional live Ollama smoke test with a running local model, use `$env:OPENCREWBOT_TEST_OLLAMA = "1"` in PowerShell before `pnpm test`.
 
-## Scheduled workflows
+## Known limitations and next steps
 
-Open **Schedules** in the sidebar, choose a bot, and enter the task instructions and start time. Daily and weekly schedules follow the local clock. Intervals run every 15 to 43,200 elapsed minutes, depending on the value you enter. New schedules use the IANA timezone from `OPENCREWBOT_TIMEZONE` and fall back to UTC when the setting is missing or invalid. Each schedule keeps its timezone. During a daylight saving transition, a skipped time moves forward by the gap and a repeated time uses its earlier occurrence.
+- This is a single-owner local application. Shared deployment needs identity, workspace isolation, and stronger secret management.
+- Qwen3 on CPU can be slow on long or tool-heavy work. Improve performance using measured benchmarks on representative hardware and prompts.
+- Direct connector paths support targeted read patterns. Provider tools, scopes, and schemas can change. Expand live validation against dedicated test accounts.
+- Scheduling requires a running server. Recovery coalesces missed occurrences and the worker is designed for a single process. Distributed scheduling and operational monitoring are future work.
 
-The server checks for due schedules every 15 seconds and queues them as durable tasks. After downtime it can queue one overdue run per schedule, then advances to the next future occurrence. An occurrence that falls during an active run is skipped. Pause stops automatic queueing. Resume skips occurrences missed during the pause. **Run now** also works while paused and leaves the automatic schedule in place.
+## Attribution and license
 
-Open **History** and select a run to review its output, take action on approval requests, or cancel it in **Tasks**. Scheduled writes and other non-read actions require approval even for bots with Full access. Deleting a schedule preserves its existing tasks and execution records.
-
-## Data and privacy
-
-Bots, rooms and the chat transcript are stored in SQLite at `data/opencrewbot.db`. Mastra keeps each bot's model-side thread history in `data/mastra.db`. Each bot's memory is `data/workspaces/<botId>/MEMORY.md`. Nothing leaves your machine except calls to the services you configure:
-
-- **The selected live inference provider** receives each bot's system prompt (including its `MEMORY.md`), the conversation, and tool results.
-- **Tavily** receives search queries and the URLs a bot reads or crawls.
-- **Browserbase** runs the cloud browser, so it sees the pages a bot visits and anything typed into them. Sessions are released when a bot is reset or deleted, and expire after `BROWSERBASE_SESSION_MINUTES`.
-- **Jev** receives the room name, member names and descriptions, the last few room messages and the new message, when an Auto room has no @mention.
-- **Composio** holds the sign-ins for apps you connect, and receives the actions a bot runs in them.
-- **Your MCP servers** receive the tool calls a bot makes to them. Their URLs and tokens are stored in `data/opencrewbot.db`.
-
-OpenCrewBot sends no telemetry of its own. Review the privacy policy and retention settings of each service you connect.
-
-It assumes one local owner and has no sign-in. To keep it that way, `pnpm dev` and `pnpm start` listen on `127.0.0.1` only, and the API refuses requests from other websites and requests addressed to any host but `localhost`. Don't expose it to the internet as-is.
-
-## Features
-
-| Area | Included |
-| --- | --- |
-| Bots | Name, role, instructions, color, model, tools and approval level per bot; pin, search, unread counts, live typing status |
-| Models | Per-bot provider and model, task overrides, live fallbacks, Nebius catalog, provider-reported tokens, elapsed time and estimated cost when available |
-| Connections | Composio apps with one-click sign-in, your own MCP servers (GitHub preset), per-bot access, approval for actions |
-| Chat | Streaming Markdown, reasoning, tool steps with sources, Stop, and messages queued while a bot is busy |
-| Rooms | @mentions, `@everyone`, Auto routing with Jev, Lead and Everyone modes, bot-to-bot hand-offs |
-| Memory | One `MEMORY.md` per bot, loaded every turn, editable in the app, with secret redaction |
-| Approvals | Allow once / Deny cards for browser actions, plus ask-you question cards that resume the run |
-| Browser | Browserbase session per bot, embedded live view with takeover, release on reset |
-| Code mode | Multi-tool TypeScript in a QuickJS sandbox with no filesystem or network access |
-| Mock mode | Explicit offline mode for streaming, local memory and question cards |
-
-**What's been verified.** On October 13 and 14, 2026, these were tested locally with the mock model: streaming, tool calls, memory writes, approvals (Allow, Deny, and Stop while waiting), question cards, room @mentions and hand-offs, restart recovery, and the production build. The Browserbase path was tested by driving a local Chrome over the same CDP connection. MCP servers were tested against DeepWiki's public server (add, test, and loading its tools into a bot). The live model list comes from Token Factory, and Mastra's router was checked to accept every model on it. **Still to verify with live services:** Composio sign-in and app actions, Browserbase sessions, Jev routing, and how reliably each open model calls tools.
-
-### Extending it
-
-- Let bots delegate to each other in direct chats with Mastra subagents.
-- Add scheduled routines with Mastra schedules.
-- Let you talk to bots from Slack or Discord with Mastra Channels.
-- Add sign-in and multiple users before deploying it anywhere shared.
-- Add voice: speak to a bot and have it read replies aloud.
-
-## Project layout
-
-- `src/lib/server/runtime.ts`: the harness glue. One `AgentController` per bot, one session per conversation, events folded into chat messages.
-- `src/lib/server/tools.ts`: which tools a bot gets, their approval categories, and how each looks in chat.
-- `src/lib/server/rooms.ts` and `jev.ts`: room routing, catch-up context and hand-offs.
-- `src/lib/server/memory-files.ts`: `MEMORY.md` reads, writes, edits and redaction.
-- `src/lib/server/browserbase.ts`: creates, announces and releases each bot's Browserbase session.
-- `src/lib/server/mock-model.ts`: the scripted offline model.
-- `src/components/`: the chat interface. `src/lib/client/store.ts` folds server events into state.
-
-## Contributing
-
-Issues and pull requests are welcome. Describe the workflow a change enables, run `pnpm test`, `pnpm exec tsc --noEmit` and `pnpm lint`, and say whether you tested it against live services or the mock model.
-
-The test runner requires Node.js 22.15 or newer. To run the live Ollama test, set `OPENCREWBOT_TEST_OLLAMA=1` and run `pnpm test` with Ollama running and `qwen3:4b` installed. The test uses temporary data.
-
-## License
-
-[MIT](LICENSE) © 2026 Studio1HQ
+OpenCrewBot 2.0 extends the original [OpenCrewBot project](https://github.com/Studio1-OSS/OpenCrewBot) by Studio1HQ, built with Mastra and originally integrated with Nebius Token Factory. Copyright © 2026 Studio1HQ. Distributed under the [MIT License](LICENSE).
