@@ -4,7 +4,7 @@ OpenCrewBot 2.0 is a local-first AI workforce workspace for configuring agents, 
 
 The dark workforce dashboard shows actual agent, task, approval, schedule, and integration data alongside recent activity and execution statistics. Dedicated views cover Agents, Conversations, Chief of Staff, Tasks, Schedules, Memory & Skills, Integrations, and Settings. Chats retain streamed replies, tool cards, approval controls, and model telemetry where available.
 
-**Demo video** · [Link pending]
+**Demo video** · https://drive.google.com/file/d/18taj7VQGguiK7InJKyn6rHpA1YOKLLii/view?usp=sharing
 
 
 ## Assignment modules A–J
