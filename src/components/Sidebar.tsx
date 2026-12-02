@@ -1,14 +1,13 @@
 "use client";
 
 import clsx from "clsx";
-import { BookOpen, CalendarClock, ClipboardList, ListTodo, MoreHorizontal, PanelLeft, Pin, Plug, Plus, Search, Settings, X } from "lucide-react";
+import { BookOpen, Bot as BotIcon, ChevronDown, LayoutDashboard, MessagesSquare, CalendarClock, ClipboardList, ListTodo, MoreHorizontal, PanelLeft, Pin, Plug, Plus, Search, Settings } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "@/lib/client/api";
 import { timeLabel } from "@/lib/client/format";
 import type { Bot, ConversationSummary, Room } from "@/lib/shared/types";
 import { useApp } from "./OpenCrewBotApp";
 import { BotAvatar, IconButton, Mascot, RoomAvatar } from "./ui";
-import { NebiusLogo } from "./NebiusLogo";
 
 type Row =
   | { kind: "room"; id: string; room: Room; summary?: ConversationSummary }
@@ -60,10 +59,10 @@ export function Menu({
 }
 
 function RowItem({ row }: { row: Row }) {
-  const { state, open, setInspector, toast } = useApp();
+  const { state, view, open, setInspector, toast } = useApp();
   const [menu, setMenu] = useState(false);
   const conversationId = `${row.kind === "room" ? "room" : "dm"}:${row.id}`;
-  const active = state.active === conversationId;
+  const active = !view && state.active === conversationId;
   const summary = row.summary;
   const running = summary?.running ?? [];
   const name = row.kind === "room" ? row.room.name : row.bot.name;
@@ -131,18 +130,18 @@ function RowItem({ row }: { row: Row }) {
         }}
         aria-current={active ? "page" : undefined}
         className={clsx(
-          "flex w-full items-center gap-3 rounded-2xl px-3 py-2.5 text-left transition-colors",
+          "flex w-full items-center gap-2 rounded-lg px-2 py-2 text-left transition-colors",
           active ? "bg-active" : "hover:bg-hover",
         )}
       >
         {row.kind === "room" ? (
-          <RoomAvatar colors={memberColors} size={42} busy={running.length > 0} />
+          <RoomAvatar colors={memberColors} size={30} busy={running.length > 0} />
         ) : (
-          <BotAvatar bot={row.bot} size={42} busy={running.length > 0} />
+          <BotAvatar bot={row.bot} size={30} busy={running.length > 0} />
         )}
         <span className="min-w-0 flex-1">
           <span className="flex items-baseline justify-between gap-2">
-            <span className="flex min-w-0 items-center gap-1.5 truncate text-[15px] font-medium text-ink">
+            <span className="flex min-w-0 items-center gap-1.5 truncate text-[13px] font-medium text-ink">
               {name}
               {pinned && <Pin size={11} className="shrink-0 rotate-45 text-faint" aria-label="Pinned" />}
             </span>
@@ -151,7 +150,7 @@ function RowItem({ row }: { row: Row }) {
             )}
           </span>
           <span className="mt-0.5 flex items-center justify-between gap-2">
-            <span className={clsx("truncate text-[13.5px]", running.length ? "text-ok" : "text-mute")}>{preview}</span>
+            <span className={clsx("truncate text-xs", running.length ? "text-ok" : "text-mute")}>{preview}</span>
             {!!summary?.unread && !active && (
               <span className="inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-accent px-1.5 text-[11px] font-semibold text-accent-ink">
                 {summary.unread}
@@ -163,7 +162,7 @@ function RowItem({ row }: { row: Row }) {
       <IconButton
         label={`More for ${name}`}
         onClick={() => setMenu((m) => !m)}
-        className="absolute top-2 right-2 h-7 w-7 bg-raised-2 opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
+        className="absolute top-2 right-2 h-7 w-7 bg-raised-2 md:opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
       >
         <MoreHorizontal size={15} />
       </IconButton>
@@ -173,44 +172,8 @@ function RowItem({ row }: { row: Row }) {
 }
 
 /** Bottom bar: who powers the models, and the way to settings and keys. */
-function SidebarFooter() {
-  const { state, setPanel } = useApp();
-  const status = state.status;
-  const missing = status ? Object.values(status.keys).filter((on) => !on).length : 0;
-  const settingsHint = status?.mock ? "Settings · global mock mode" : missing ? `Settings · ${missing} key${missing === 1 ? "" : "s"} not set` : "Settings";
-  return (
-    <div className="flex items-center gap-1 border-t border-line px-3 py-3">
-      <a
-        href="https://tokenfactory.nebius.com"
-        target="_blank"
-        rel="noopener noreferrer"
-        className="flex h-10 min-w-0 shrink items-center gap-2 rounded-xl px-3 ring-1 ring-line transition-colors hover:bg-hover hover:ring-line-strong"
-        title="Models by Nebius Token Factory"
-      >
-        <span className="shrink-0 text-[10px] font-semibold tracking-[0.08em] text-faint uppercase">Powered by</span>
-        <NebiusLogo height={14} className="shrink-0" />
-      </a>
-      <IconButton label="Connections" onClick={() => setPanel({ kind: "connections" })} className="ml-auto">
-        <Plug size={18} />
-      </IconButton>
-      <IconButton label="Tasks" onClick={() => setPanel({ kind: "tasks" })}>
-        <ListTodo size={18} />
-      </IconButton>
-      <IconButton label="Schedules" onClick={() => setPanel({ kind: "schedules" })}>
-        <CalendarClock size={18} />
-      </IconButton>
-      <IconButton label={settingsHint} onClick={() => setPanel({ kind: "settings" })} className="relative">
-        <Settings size={18} />
-        {status && (status.mock || missing > 0) && (
-          <span className={clsx("absolute top-1.5 right-1.5 h-2 w-2 rounded-full ring-2 ring-side", status.mock ? "bg-warn" : "bg-faint")} />
-        )}
-      </IconButton>
-    </div>
-  );
-}
-
 export function Sidebar() {
-  const { state, setPanel, setSidebarOpen } = useApp();
+  const { state, view, open, setPanel, setSidebarOpen } = useApp();
   const [query, setQuery] = useState("");
   const [searching, setSearching] = useState(false);
   const [newMenu, setNewMenu] = useState(false);
@@ -236,89 +199,82 @@ export function Sidebar() {
     return matches.sort((a, b) => Number(isPinned(b)) - Number(isPinned(a)) || recency(b).localeCompare(recency(a)));
   }, [state.rooms, state.bots, state.summaries, query]);
 
+  const links = [
+    { kind: "overview", label: "Overview", icon: LayoutDashboard },
+    { kind: "agents", label: "Agents", icon: BotIcon },
+    { kind: "chat", label: "Conversations", icon: MessagesSquare },
+    { kind: "chief", label: "Chief of Staff", icon: ClipboardList },
+    { kind: "tasks", label: "Tasks", icon: ListTodo },
+    { kind: "schedules", label: "Schedules", icon: CalendarClock },
+    { kind: "knowledge", label: "Memory & Skills", icon: BookOpen },
+    { kind: "connections", label: "Integrations", icon: Plug },
+    { kind: "settings", label: "Settings", icon: Settings },
+  ] as const;
+
   return (
-    <nav aria-label="Bots and rooms" className="flex h-full w-full flex-col bg-side">
-      <header className="flex h-16 shrink-0 items-center justify-end gap-1.5 px-3">
-        <IconButton label="Hide sidebar" onClick={() => setSidebarOpen(false)} className="mr-auto hidden md:inline-flex">
-          <PanelLeft size={18} />
+    <nav aria-label="Workspace" className="flex h-full w-full flex-col bg-side">
+      <header className="flex h-14 shrink-0 items-center gap-2 border-b border-line px-3">
+        <Mascot color="#a5a3fc" size={25} />
+        <span className="mr-auto text-sm font-semibold tracking-tight">OpenCrewBot 2.0</span>
+        <IconButton label="Hide sidebar" onClick={() => setSidebarOpen(false)} className="h-7 w-7">
+          <PanelLeft size={16} />
         </IconButton>
-        <IconButton
-          label="Search"
-          onClick={() => {
-            setSearching((s) => !s);
-            setQuery("");
-          }}
-          className={clsx("bg-raised", searching && "bg-raised-2 text-ink")}
-        >
-          <Search size={17} />
-        </IconButton>
-        <div className="relative">
-          <IconButton label="New bot or room" onClick={() => setNewMenu((v) => !v)} className="bg-raised">
-            <Plus size={19} />
-          </IconButton>
-          {newMenu && (
-            <Menu
-              className="top-11 right-0"
-              onClose={() => setNewMenu(false)}
-              items={[
-                { label: "New bot", onClick: () => setPanel({ kind: "new-bot" }), icon: <Mascot color="#3b82f6" size={18} /> },
-                { label: "New room", onClick: () => setPanel({ kind: "new-room" }), icon: <RoomAvatar colors={["#22c55e", "#f59e0b"]} size={18} /> },
-              ]}
-            />
-          )}
-        </div>
       </header>
-
-      <div className="flex flex-col items-center pt-1 pb-5">
-        <Mascot color="#f4f4f4" size={60} />
-        <span className="mt-2 text-[14px] font-medium">OpenCrewBot</span>
+      <div className="min-h-0 flex-1 overflow-y-auto px-3 pb-4">
+        <details open className="group/nav mt-3">
+          <summary className="flex cursor-pointer list-none items-center justify-between px-2 py-2 text-xs font-medium text-mute">
+            Workspace <ChevronDown size={13} className="-rotate-90 group-open/nav:rotate-0" aria-hidden />
+          </summary>
+          <ul className="space-y-0.5">
+            {links.map(({ kind, label, icon: Icon }) => {
+              const active = kind === "chat" ? !view : view?.kind === kind;
+              return <li key={kind}>
+                <button type="button" aria-current={active ? "page" : undefined}
+                  onClick={() => kind === "chat" ? open(null) : setPanel({ kind })}
+                  className={clsx("flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] font-medium",
+                    active ? "bg-accent-soft text-accent" : "text-mute hover:bg-hover hover:text-ink")}>
+                  <Icon size={16} aria-hidden /> {label}
+                </button>
+              </li>;
+            })}
+          </ul>
+        </details>
+        <details open className="group/threads mt-4 border-t border-line pt-2">
+          <summary className="flex cursor-pointer list-none items-center justify-between px-2 py-2 text-xs font-medium text-mute">
+            Chats &amp; rooms <ChevronDown size={13} className="-rotate-90 group-open/threads:rotate-0" aria-hidden />
+          </summary>
+          <div className="mb-1 flex items-center gap-1 px-1">
+            <IconButton label="Search chats and rooms" aria-expanded={searching}
+              onClick={() => { setSearching((value) => !value); setQuery(""); }} className="h-7 w-7">
+              <Search size={15} />
+            </IconButton>
+            <div className="relative">
+              <IconButton label="New agent or room" onClick={() => setNewMenu((value) => !value)} className="h-7 w-7">
+                <Plus size={17} />
+              </IconButton>
+              {newMenu && <Menu className="top-8 left-0" onClose={() => setNewMenu(false)} items={[
+                { label: "New agent", onClick: () => setPanel({ kind: "new-bot" }) },
+                { label: "New room", onClick: () => setPanel({ kind: "new-room" }) },
+              ]} />}
+            </div>
+            {searching && <input ref={searchRef} value={query} onChange={(event) => setQuery(event.target.value)}
+              onKeyDown={(event) => { if (event.key === "Escape") { setSearching(false); setQuery(""); } }}
+              placeholder="Search" aria-label="Search chats and rooms"
+              className="min-w-0 flex-1 rounded-md border border-line-strong bg-app px-2 py-1 text-xs" />}
+          </div>
+          <ul className="space-y-0.5">
+            {rows.map((row) => <RowItem key={row.id} row={row} />)}
+          </ul>
+          {!rows.length && <p className="px-2 py-3 text-xs text-mute">
+            {!state.loaded ? "Loading…" : query ? "No matching conversations." : "No agents or rooms yet."}
+          </p>}
+        </details>
       </div>
-
-      {searching && (
-        <div className="px-3 pb-2">
-          <label className="flex h-10 items-center gap-2 rounded-full bg-raised px-3.5 ring-1 ring-line focus-within:ring-2 focus-within:ring-accent">
-            <Search size={15} className="text-faint" aria-hidden />
-            <input
-              ref={searchRef}
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              onKeyDown={(e) => e.key === "Escape" && setSearching(false)}
-              placeholder="Search"
-              aria-label="Search bots and rooms"
-              className="min-w-0 flex-1 bg-transparent text-[14px] placeholder:text-faint focus:outline-none"
-            />
-            {query && (
-              <button aria-label="Clear search" onClick={() => setQuery("")} className="text-faint hover:text-ink">
-                <X size={14} />
-              </button>
-            )}
-          </label>
-        </div>
-      )}
-
-      <ul className="min-h-0 flex-1 space-y-1 overflow-y-auto px-3 pb-4">
-        <li>
-          <button type="button" onClick={() => setPanel({ kind: "knowledge" })}
-            className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium hover:bg-hover">
-            <BookOpen size={19} aria-hidden /> Memory and skills
-          </button>
-        </li>
-        <li>
-          <button type="button" onClick={() => setPanel({ kind: "chief" })}
-            className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium hover:bg-hover">
-            <ClipboardList size={19} aria-hidden /> Chief of Staff
-          </button>
-        </li>
-        {!state.loaded && <p className="px-3 py-6 text-sm text-mute">Loading…</p>}
-        {rows.map((row) => (
-          <RowItem key={`${row.kind}:${row.id}`} row={row} />
-        ))}
-        {state.loaded && rows.length === 0 && (
-          <p className="px-3 py-6 text-center text-sm text-mute">{query ? "Nothing matches." : "No bots yet. Press + to make one."}</p>
-        )}
-      </ul>
-
-      <SidebarFooter />
+      <footer className="border-t border-line px-4 py-3 text-xs text-faint">
+        Built with <a href="https://mastra.ai" target="_blank" rel="noopener noreferrer" className="text-mute hover:text-ink">Mastra</a>
+        <span className="mx-1.5">·</span>
+        <a href="https://github.com/Studio1-OSS/OpenCrewBot" target="_blank" rel="noopener noreferrer" className="text-mute hover:text-ink">Studio1HQ</a>
+      </footer>
     </nav>
   );
 }

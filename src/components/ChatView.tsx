@@ -1,14 +1,14 @@
 "use client";
 
 import clsx from "clsx";
-import { ArrowLeft, ArrowUp, AtSign, Eraser, MonitorPlay, MoreHorizontal, NotebookPen, PanelLeft, PanelRight, Plus, Square } from "lucide-react";
+import { ArrowUp, AtSign, Eraser, MonitorPlay, MoreHorizontal, NotebookPen, PanelRight, Plus, Square } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api } from "@/lib/client/api";
 import type { Bot, ChatMessage, Room } from "@/lib/shared/types";
 import { useApp } from "./OpenCrewBotApp";
 import { MessageItem } from "./Message";
 import { Menu } from "./Sidebar";
-import { BotAvatar, IconButton, RoomAvatar } from "./ui";
+import { BotAvatar, Button, IconButton, RoomAvatar, Workspace, surfaceClass } from "./ui";
 
 function useClear(conversationId: string) {
   const { dispatch, toast } = useApp();
@@ -24,7 +24,7 @@ function useClear(conversationId: string) {
 }
 
 function TopBar({ bot, room, members, running }: { bot?: Bot; room?: Room; members: Bot[]; running: string[] }) {
-  const { state, open, inspector, setInspector, sidebarOpen, setSidebarOpen } = useApp();
+  const { state, inspector, setInspector } = useApp();
   const [menu, setMenu] = useState(false);
   const conversationId = bot ? `dm:${bot.id}` : `room:${room!.id}`;
   const clear = useClear(conversationId);
@@ -34,27 +34,16 @@ function TopBar({ bot, room, members, running }: { bot?: Bot; room?: Room; membe
   const openTab = (tab: "details" | "memory" | "browser" | "members" | "settings") => setInspector({ open: true, tab });
 
   return (
-    <div className="pointer-events-none absolute inset-x-0 top-0 z-20 flex h-16 items-center gap-2 bg-gradient-to-b from-app via-app/85 to-transparent px-3">
-      <div className="pointer-events-auto flex items-center gap-1">
-        <IconButton label="Back" className="md:hidden" onClick={() => open(null)}>
-          <ArrowLeft size={18} />
-        </IconButton>
-        {!sidebarOpen && (
-          <IconButton label="Show sidebar" className="hidden md:inline-flex" onClick={() => setSidebarOpen(true)}>
-            <PanelLeft size={18} />
-          </IconButton>
-        )}
-      </div>
-
-      <div className="flex flex-1 justify-center">
+    <div className="flex h-14 shrink-0 items-center gap-2 border-b border-line bg-app px-3 sm:px-5">
+      <div className="flex min-w-0 flex-1">
         <button
           onClick={toggleDetails}
-          className="pointer-events-auto flex max-w-full items-center gap-2 rounded-full bg-raised/90 py-1.5 pr-4 pl-1.5 ring-1 ring-line backdrop-blur transition-colors hover:bg-raised-2"
+          className="flex min-w-0 items-center gap-2 rounded-lg p-1.5 text-left hover:bg-hover"
           title={inspector.open ? "Hide details" : "Show details"}
         >
           {bot ? <BotAvatar bot={bot} size={26} /> : <RoomAvatar colors={members.map((m) => m.color)} size={26} />}
           <span className="truncate text-[15px] font-medium">{bot?.name ?? room?.name}</span>
-          {running.length > 0 && <span className="h-2 w-2 shrink-0 rounded-full bg-ok" title="Working" />}
+          {running.length > 0 && <span className="shrink-0 text-xs text-ok">Working</span>}
         </button>
       </div>
 
@@ -108,7 +97,7 @@ function EmptyState({ bot, room, members, onPick }: { bot?: Bot; room?: Room; me
       : ["Draft a short launch post for my project", "remember that I write in a casual tone", "ask me something"]
     : ["Plan a launch for next Friday", "@everyone introduce yourselves", "Research our top 3 competitors and draft a summary"];
   return (
-    <div className="mx-auto flex min-h-full max-w-lg flex-col items-center justify-center px-6 pt-16 pb-8 text-center">
+    <div className="mx-auto flex min-h-full max-w-lg flex-col items-center justify-center px-6 py-8 text-center">
       {bot ? <BotAvatar bot={bot} size={84} /> : <RoomAvatar colors={members.map((m) => m.color)} size={84} />}
       <h2 className="mt-4 text-[22px] font-semibold tracking-tight">{bot?.name ?? room?.name}</h2>
       <p className="mt-1.5 text-[14.5px] leading-relaxed text-mute">{bot ? bot.description : room?.topic || "A group chat with your bots."}</p>
@@ -265,7 +254,7 @@ function Composer({
             ))}
           </ul>
         )}
-        <div className="flex items-end gap-2 rounded-[28px] bg-raised p-2 ring-1 ring-line transition focus-within:ring-line-strong">
+        <div className="flex items-end gap-2 rounded-xl border border-line-strong bg-side p-2 focus-within:border-accent">
           <div className="relative">
             <IconButton label="More actions" onClick={() => setPlusMenu((v) => !v)} className="bg-raised-2 text-ink">
               <Plus size={18} />
@@ -312,7 +301,7 @@ function Composer({
                 void send();
               }
             }}
-            className="max-h-[220px] min-h-[36px] flex-1 resize-none bg-transparent px-1 py-2 text-[15px] leading-snug placeholder:text-faint focus:outline-none"
+            className="max-h-[220px] min-h-[36px] min-w-0 flex-1 resize-none bg-transparent px-1 py-2 text-[15px] leading-snug placeholder:text-faint focus:outline-none"
           />
           {running && (
             <IconButton label="Stop" onClick={stop} className="bg-raised-2 text-ink">
@@ -343,7 +332,7 @@ function shouldShowAuthor(messages: ChatMessage[], i: number, isRoom: boolean): 
 }
 
 export function ChatView() {
-  const { state, sidebarOpen, setSidebarOpen } = useApp();
+  const { state, open, setPanel } = useApp();
   const [prefill, setPrefill] = useState<{ conversationId: string; text: string; n: number } | null>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const pinnedToBottom = useRef(true);
@@ -368,15 +357,24 @@ export function ChatView() {
 
   if (!id || (!bot && !room)) {
     return (
-      <div className="relative flex flex-1 flex-col items-center justify-center px-6 text-center">
-        {!sidebarOpen && (
-          <IconButton label="Show sidebar" className="absolute top-3.5 left-3" onClick={() => setSidebarOpen(true)}>
-            <PanelLeft size={18} />
-          </IconButton>
-        )}
-        <p className="text-[17px] font-medium">{state.loaded ? "Pick a bot or a room" : "Loading…"}</p>
-        {state.loaded && <p className="mt-1.5 max-w-sm text-[14px] text-mute">Every contact is an AI teammate with its own model, tools and memory.</p>}
-      </div>
+      <Workspace title="Conversations" actions={<Button size="sm" onClick={() => setPanel({ kind: "new-room" })}>New room</Button>}>
+        <div className="grid gap-4 lg:grid-cols-2">
+          <section className={surfaceClass}>
+            <h2 className="mb-3 text-sm font-semibold">Direct chats</h2>
+            {state.bots.map((agent) => <button key={agent.id} onClick={() => open(`dm:${agent.id}`)}
+              className="flex w-full items-center gap-2 rounded-lg p-2 text-left text-sm hover:bg-hover">
+              <BotAvatar bot={agent} size={26} />{agent.name}
+            </button>)}
+            {!state.bots.length && <p className="text-sm text-mute">{state.loaded ? "No agents yet." : "Loading agents?"}</p>}
+          </section>
+          <section className={surfaceClass}>
+            <h2 className="mb-3 text-sm font-semibold">Rooms</h2>
+            {state.rooms.map((entry) => <button key={entry.id} onClick={() => open(`room:${entry.id}`)}
+              className="block w-full rounded-lg p-2 text-left text-sm hover:bg-hover">{entry.name}</button>)}
+            {!state.rooms.length && <p className="text-sm text-mute">{state.loaded ? "No rooms yet." : "Loading rooms?"}</p>}
+          </section>
+        </div>
+      </Workspace>
     );
   }
 
@@ -392,11 +390,11 @@ export function ChatView() {
         className="min-h-0 flex-1 overflow-y-auto"
       >
         {messages === undefined ? (
-          <p className="px-6 pt-24 text-center text-sm text-mute">Loading messages…</p>
+          <p className="px-6 pt-8 text-center text-sm text-mute">Loading messages…</p>
         ) : messages.length === 0 ? (
           <EmptyState bot={bot} room={room} members={members} onPick={(text) => setPrefill((p) => ({ conversationId: id, text, n: (p?.n ?? 0) + 1 }))} />
         ) : (
-          <div className="mx-auto max-w-[780px] space-y-4 px-4 pt-20 pb-6">
+          <div className="mx-auto max-w-[820px] space-y-5 px-4 py-6 sm:px-6">
             {messages.map((m, i) => (
               <MessageItem key={m.id} message={m} bot={state.bots.find((b) => b.id === m.botId)} showAuthor={shouldShowAuthor(messages, i, Boolean(room))} />
             ))}

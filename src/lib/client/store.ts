@@ -52,7 +52,7 @@ export type Action =
   | { type: "models"; models: ModelOption[] }
   | { type: "transcript"; id: ConversationId; messages: ChatMessage[]; running: string[] }
   | { type: "cleared"; id: ConversationId }
-  | { type: "event"; event: ServerEvent };
+  | { type: "event"; event: ServerEvent; reading?: boolean };
 
 function upsert(list: ChatMessage[], message: ChatMessage): ChatMessage[] {
   const i = list.findIndex((m) => m.id === message.id);
@@ -62,10 +62,10 @@ function upsert(list: ChatMessage[], message: ChatMessage): ChatMessage[] {
   return next;
 }
 
-function touchSummary(state: AppState, message: ChatMessage, isNewReply: boolean): Record<ConversationId, ConversationSummary> {
+function touchSummary(state: AppState, message: ChatMessage, isNewReply: boolean, reading: boolean): Record<ConversationId, ConversationSummary> {
   const prev = state.summaries[message.conversationId] ?? { id: message.conversationId, running: [], unread: 0 };
   const author = message.role === "user" ? "You" : (state.bots.find((b) => b.id === message.botId)?.name ?? "Bot");
-  const unread = state.active === message.conversationId ? 0 : prev.unread + (isNewReply ? 1 : 0);
+  const unread = reading && state.active === message.conversationId ? 0 : prev.unread + (isNewReply ? 1 : 0);
   const text = messagePreview(message);
   return {
     ...state.summaries,
@@ -121,11 +121,11 @@ export function reducer(state: AppState, action: Action): AppState {
       };
     }
     case "event":
-      return applyEvent(state, action.event);
+      return applyEvent(state, action.event, action.reading ?? true);
   }
 }
 
-function applyEvent(state: AppState, event: ServerEvent): AppState {
+function applyEvent(state: AppState, event: ServerEvent, reading: boolean): AppState {
   switch (event.type) {
     case "message": {
       const { message } = event;
@@ -134,7 +134,7 @@ function applyEvent(state: AppState, event: ServerEvent): AppState {
       return {
         ...state,
         transcripts: list ? { ...state.transcripts, [message.conversationId]: upsert(list, message) } : state.transcripts,
-        summaries: touchSummary(state, message, isNewReply),
+        summaries: touchSummary(state, message, isNewReply, reading),
         counted: isNewReply ? { ...state.counted, [message.id]: true } : state.counted,
       };
     }

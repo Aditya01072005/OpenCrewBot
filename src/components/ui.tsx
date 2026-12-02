@@ -81,7 +81,7 @@ export function Button({
     <button
       {...props}
       className={cn(
-        "inline-flex items-center justify-center gap-1.5 rounded-full font-medium transition-colors",
+        "inline-flex items-center justify-center gap-1.5 rounded-lg font-medium transition-colors",
         "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-40",
         size === "sm" ? "h-8 px-3.5 text-[13px]" : "h-9 px-4 text-sm",
         variant === "primary" && "bg-accent text-accent-ink hover:bg-accent-hover",
@@ -101,7 +101,7 @@ export function IconButton({ label, className, children, ...props }: ButtonHTMLA
       aria-label={label}
       title={label}
       className={cn(
-        "inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-mute transition-colors hover:bg-raised-2 hover:text-ink",
+        "inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-mute transition-colors hover:bg-raised-2 hover:text-ink",
         "focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-40",
         className,
       )}
@@ -160,7 +160,37 @@ export function Field({ label, hint, children }: { label: string; hint?: ReactNo
 }
 
 export const inputClass =
-  "w-full rounded-xl bg-raised px-3.5 py-2.5 text-[14px] text-ink ring-1 ring-line placeholder:text-faint transition focus:ring-2 focus:ring-accent focus:outline-none";
+  "w-full rounded-lg border border-line-strong bg-app px-3 py-2.5 text-sm text-ink placeholder:text-faint focus:border-accent focus:outline-none";
+
+export function Workspace({ title, actions, children }: { title: string; actions?: ReactNode; children: ReactNode }) {
+  return (
+    <div className="min-w-0 flex-1 overflow-y-auto">
+      <div className="mx-auto w-full max-w-[1360px] px-4 py-6 sm:px-7 lg:px-10 lg:py-9">
+        <header className="mb-6 flex flex-wrap items-center justify-between gap-3 border-b border-line pb-5">
+          <h1 className="text-2xl font-semibold tracking-tight sm:text-[28px]">{title}</h1>
+          {actions}
+        </header>
+        {children}
+      </div>
+    </div>
+  );
+}
+
+export const surfaceClass = "min-w-0 rounded-xl border border-line bg-side p-4 sm:p-5";
+
+export function Status({ label }: { label: string }) {
+  const mod = label.toLowerCase();
+  return <span className={clsx("inline-flex max-w-full items-center gap-1.5 rounded-md border border-line px-2 py-1 text-xs font-medium text-mute",
+    ["working", "running", "completed"].includes(mod) && "text-ok",
+    mod.startsWith("awaiting") && "text-warn",
+    mod === "failed" && "text-danger")}>
+    <span aria-hidden className="h-1.5 w-1.5 shrink-0 rounded-full bg-current" />{label}
+  </span>;
+}
+
+export function Progress({ value }: { value: number }) {
+  return <progress aria-label="Execution progress" max={100} value={value} className="execution-progress block h-1.5 w-full" />;
+}
 
 /** Text tabs with a soft pill behind the active one. */
 export function Tabs<T extends string>({ value, tabs, onChange }: { value: T; tabs: { value: T; label: string }[]; onChange: (v: T) => void }) {

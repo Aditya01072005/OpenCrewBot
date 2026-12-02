@@ -82,7 +82,7 @@ function ToolChip({ message, part }: { message: ChatMessage; part: ToolPart }) {
   };
 
   return (
-    <div className={clsx("overflow-hidden rounded-2xl text-[13.5px]", waiting ? "bg-warn-soft ring-1 ring-warn/30" : "bg-raised-2")}>
+    <div className={clsx("overflow-hidden rounded-lg border border-line text-[13.5px]", waiting ? "border-warn/30 bg-warn-soft" : "bg-side")}>
       <button
         type="button"
         disabled={!expandable}
@@ -91,7 +91,7 @@ function ToolChip({ message, part }: { message: ChatMessage; part: ToolPart }) {
         className={clsx("flex w-full items-center gap-2 px-3.5 py-2 text-left", expandable && "cursor-pointer")}
       >
         <ToolIcon name={part.name} />
-        <span className="shrink-0 font-medium whitespace-nowrap text-ink">{part.label}</span>
+        <span className="min-w-0 break-words font-medium text-ink">{part.label}</span>
         {part.detail && <span className="min-w-0 truncate text-mute">{part.detail}</span>}
         <span className="ml-auto flex shrink-0 items-center gap-1.5">
           {canWatch && (
@@ -245,10 +245,10 @@ export function MessageItem({ message, bot, showAuthor }: { message: ChatMessage
     const text = message.parts.map((p) => (p.kind === "text" ? p.text : "")).join("");
     return (
       <div className="group flex flex-col items-end">
-        <div className="bubble-user max-w-[min(620px,80%)] rounded-[22px] bg-accent px-4 py-2.5 text-accent-ink">
+        <div className="bubble-user max-w-[min(620px,90%)] rounded-xl border border-accent/25 bg-accent-soft px-4 py-2.5 text-ink">
           <Markdown text={text} offline={offline} />
         </div>
-        <span className="mt-1 h-4 pr-2 text-[11.5px] text-faint opacity-0 transition-opacity group-hover:opacity-100">{timeLabel(message.createdAt)}</span>
+        <span className="mt-1 pr-1 text-[11.5px] text-faint">{timeLabel(message.createdAt)}</span>
       </div>
     );
   }
@@ -294,10 +294,10 @@ export function MessageItem({ message, bot, showAuthor }: { message: ChatMessage
           {route && <span className="text-[12px] text-faint">{route}</span>}
         </div>
       )}
-      <div className="flex w-full max-w-[min(680px,92%)] min-w-0 flex-col items-start gap-2">
+      <div className="flex w-full max-w-[760px] min-w-0 flex-col items-start gap-2">
         {blocks.map((block, b) =>
           block.kind === "bubble" ? (
-            <div key={b} className="w-fit max-w-full min-w-0 space-y-2.5 rounded-[22px] bg-raised px-4 py-3">
+            <div key={b} className="w-fit max-w-full min-w-0 space-y-2.5 rounded-xl border border-line bg-side px-4 py-3">
               {block.parts.map(({ part, index }) =>
                 part.kind === "text" ? (
                   <Markdown key={index} text={part.text} offline={offline} />
@@ -327,11 +327,11 @@ export function MessageItem({ message, bot, showAuthor }: { message: ChatMessage
         {message.status === "stopped" && !message.error && <p className="px-2 text-[13px] text-faint">Stopped.</p>}
         {uniqueSources.length > 0 && !streaming && <SourceList sources={uniqueSources} />}
       </div>
-      <div className="mt-1 flex min-h-4 flex-wrap gap-x-2 gap-y-1 pl-2 text-[11.5px] text-faint">
+      <div className="mt-2 flex min-h-4 flex-wrap gap-x-3 gap-y-1 pl-1 text-xs text-mute">
         <span>{timeLabel(message.createdAt)}</span>
         {message.model && <span title={message.inference?.map((attempt) =>
           `${attempt.provider}/${attempt.model} ? ${attempt.status} ? ${attempt.latencyMs} ms`).join("\n")}>{message.provider === "mock" || message.model === "mock"
-          ? "Mock (offline)" : `Live ? ${message.provider ?? "nebius"} / ${message.model}`}</span>}
+          ? "Mock (offline)" : `${message.provider ?? "nebius"} / ${message.model}`}</span>}
         {message.usage?.latencyMs !== undefined && <span title="Reply elapsed time">{(message.usage.latencyMs / 1000).toFixed(1)}s</span>}
         {message.usage && (message.usage.input > 0 || message.usage.output > 0) && (
           <span title={`${message.usage.input} in · ${message.usage.output} out`}>{formatTokens(message.usage.input + message.usage.output)} tokens</span>

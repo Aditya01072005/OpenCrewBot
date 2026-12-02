@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { api } from "@/lib/client/api";
 import { memoryKinds, skillTools, type MemoryEntry, type MemoryKind, type Skill, type SkillInput } from "@/lib/shared/knowledge";
 import { useApp } from "./OpenCrewBotApp";
-import { Button, Drawer, Field, inputClass } from "./ui";
+import { Button, Workspace, Field, inputClass, surfaceClass } from "./ui";
 
 const kinds: Record<MemoryKind, string> = {
   preference: "Preference", project: "Project context", decision: "Decision", "task-summary": "Completed task",
@@ -213,13 +213,13 @@ function Skills() {
   </div>;
 }
 
-export function KnowledgePanel({ onClose }: { onClose: () => void }) {
+export function KnowledgePanel() {
   const [tab, setTab] = useState<"memory" | "skills">("memory");
-  return <Drawer title="Memory and skills" onClose={onClose}>
+  return <Workspace title="Memory & Skills">
     <div className="mb-4 flex gap-2">
       <Button size="sm" aria-pressed={tab === "memory"} variant={tab === "memory" ? "primary" : "secondary"} onClick={() => setTab("memory")}>Memory</Button>
       <Button size="sm" aria-pressed={tab === "skills"} variant={tab === "skills" ? "primary" : "secondary"} onClick={() => setTab("skills")}>Skills</Button>
     </div>
-    {tab === "memory" ? <Memories /> : <Skills />}
-  </Drawer>;
+    <section className={surfaceClass}>{tab === "memory" ? <Memories /> : <Skills />}</section>
+  </Workspace>;
 }

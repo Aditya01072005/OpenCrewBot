@@ -1,23 +1,23 @@
 @import "tailwindcss";
 
-/* One dark theme, tuned for long chats. */
+/* Shared workspace surfaces and semantic colors. */
 :root {
   color-scheme: dark;
-  --app: #111111;
-  --side: #161616;
-  --raised: #1d1d1d;
-  --raised-2: #262626;
-  --hover: #1f1f1f;
-  --active: #262626;
-  --line: #262626;
-  --line-strong: #333333;
-  --ink: #ececec;
-  --mute: #9b9b9b;
-  --faint: #6b6b6b;
-  --accent: #3478f6;
-  --accent-hover: #4a88f8;
-  --accent-soft: rgb(52 120 246 / 0.14);
-  --accent-ink: #ffffff;
+  --app: #0e0f12;
+  --side: #131419;
+  --raised: #191b21;
+  --raised-2: #22252d;
+  --hover: #1b1d25;
+  --active: #252734;
+  --line: #252831;
+  --line-strong: #383b48;
+  --ink: #f0f0f3;
+  --mute: #a9abb8;
+  --faint: #878b9b;
+  --accent: #a5a3fc;
+  --accent-hover: #bab8ff;
+  --accent-soft: rgb(165 163 252 / 0.13);
+  --accent-ink: #14132a;
   --ok: #34c77b;
   --warn: #e7a93a;
   --warn-soft: rgb(231 169 58 / 0.1);
@@ -50,8 +50,8 @@
   --color-danger-soft: var(--danger-soft);
   --color-code: var(--code);
   --shadow-pop: var(--shadow);
-  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", var(--font-geist-sans), "Segoe UI", system-ui, sans-serif;
-  --font-mono: var(--font-geist-mono), ui-monospace, "SF Mono", monospace;
+  --font-sans: system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: ui-monospace, "Cascadia Mono", "SFMono-Regular", Consolas, monospace;
 }
 
 html,
@@ -68,7 +68,21 @@ body {
 }
 
 ::selection {
-  background: rgb(52 120 246 / 0.35);
+  background: rgb(165 163 252 / 0.32);
+}
+
+.execution-progress,
+.execution-progress::-webkit-progress-bar {
+  border-radius: 999px;
+  background: var(--raised-2);
+}
+.execution-progress::-webkit-progress-value {
+  border-radius: 999px;
+  background: var(--accent);
+}
+.execution-progress::-moz-progress-bar {
+  border-radius: 999px;
+  background: var(--accent);
 }
 
 /* Quiet scrollbars that only show up when you need them. */

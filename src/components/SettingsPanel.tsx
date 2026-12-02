@@ -3,7 +3,7 @@
 import clsx from "clsx";
 import { ArrowUpRight } from "lucide-react";
 import { useApp } from "./OpenCrewBotApp";
-import { Drawer } from "./ui";
+import { Workspace } from "./ui";
 
 function KeyRow({ name, envVar, ok, what, href }: { name: string; envVar: string; ok: boolean; what: string; href: string }) {
   return (
@@ -26,11 +26,11 @@ function KeyRow({ name, envVar, ok, what, href }: { name: string; envVar: string
   );
 }
 
-export function SettingsPanel({ onClose }: { onClose: () => void }) {
+export function SettingsPanel() {
   const { state } = useApp();
   const status = state.status;
   return (
-    <Drawer title="Settings" onClose={onClose}>
+    <Workspace title="Settings">
       <section>
         <h3 className="text-[12.5px] font-medium text-mute">API keys</h3>
         <p className="mt-1 text-[13px] leading-relaxed text-mute">
@@ -76,6 +76,6 @@ export function SettingsPanel({ onClose }: { onClose: () => void }) {
         </p>
         <p className="mt-2 rounded-2xl bg-raised px-4 py-3 font-mono text-[12px] break-all text-mute">{status?.dataDir}</p>
       </section>
-    </Drawer>
+    </Workspace>
   );
 }
