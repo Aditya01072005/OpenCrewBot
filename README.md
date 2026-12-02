@@ -6,20 +6,23 @@ The dark workforce dashboard shows actual agent, task, approval, schedule, and i
 
 **Demo video** · [Link pending]
 
+
 ## Assignment modules A–J
 
 | Module | Implementation |
 | --- | --- |
-| A · Multi-model intelligence | Per-agent Ollama, Nebius, OpenAI-compatible, or Mock provider. Research, coding, and structured-output overrides, bounded retries, ordered fallbacks, and inference telemetry. |
-| B · Permissions and approvals | Read only, Ask first, and Full access. Tool feature toggles, connector and skill restrictions, server-side authorization checks, and audited human decisions. |
-| C · Durable execution | SQLite-backed tasks with status, progress, attempts, checkpoints, results, and history. Supports cancellation, bounded retry, manual resume, and restart recovery. |
-| D · Chief of Staff | Converts objectives into structured plans, matches capabilities and skills, delegates dependent steps through durable tasks, and consolidates results. |
-| E · Dynamic agents and collaboration | Proposes specialized agents from natural-language objectives and creates them after approval. Supports room handoffs and shared task context with safeguards against duplicates and delegation loops. |
-| F · Memory and reusable skills | Searchable, editable agent-private and room-shared SQLite memory, per-agent Markdown memory, and assignable skills with tool restrictions. Recall uses bounded context, including when memory writes are disabled. |
-| G · GitHub MCP | Configurable remote MCP connection with per-agent access. Explicit latest-commit requests can dispatch the matching read tool directly and require execution evidence. |
-| H · Gmail and Google Calendar | Composio-backed read-only Gmail subject search and timezone-aware Calendar retrieval. Supported requests use validated arguments and format successful tool results directly. |
-| I · Scheduled workflows | Persistent one-time, daily, weekly, and interval schedules that enqueue durable tasks. Includes run history, pause/resume, Run now, overlap protection, and bounded catch-up. |
-| J · Workforce UI | Responsive dark dashboard, agent cards, organized navigation, dedicated management views, and readable chat, tool, and approval states. |
+| A · Chief of Staff | Structured planning, capability-based delegation, dependent tasks, and consolidated results. |
+| B · Dynamic agent creation | Creates specialized agents from natural-language objectives after human approval. |
+| C · Multi-agent collaboration | Room-based collaboration, agent handoffs, shared task context, and delegation loop prevention. |
+| D · Durable task execution | SQLite-backed tasks, progress tracking, checkpoints, cancellation, retries, and restart recovery. |
+| E · Persistent memory | Agent-private and room-shared memory, Markdown memory, scoped retrieval, and persistent preference recall. |
+| F · Skills and tools | Reusable skills, per-agent tool restrictions, MCP support, and connector authorization. |
+| G · Human approvals | Read only, Ask first, and Full access permissions with audited approval decisions and server-side enforcement. |
+| H · External integrations | Live GitHub MCP, Gmail, and Google Calendar integrations with verified tool execution. |
+| I · Scheduled workflows | Persistent one-time, daily, weekly, and interval schedules with recovery, history, and overlap protection. |
+| J · Multi-model intelligence | Ollama, Nebius, OpenAI-compatible, and Mock providers with model routing, fallbacks, and inference telemetry. |
+| Bonus · Workforce UI | Responsive dark dashboard, agent cards, dedicated management views, and readable chat and approval states. |
+
 
 ## Architecture
 
@@ -80,7 +83,7 @@ OLLAMA_CONCURRENCY=1
 OPENCREWBOT_MOCK=0
 OPENCREWBOT_TIMEZONE=Asia/Kolkata
 OPENCREWBOT_DATA_DIR=./data
-OPENCREWBOT_MODEL_TIMEOUT_MS=180000
+OPENCREWBOT_MODEL_TIMEOUT_MS=600000
 OPENCREWBOT_MODEL_RETRIES=1
 
 NEBIUS_API_KEY=
@@ -131,6 +134,25 @@ Use synthetic data and hide configuration, account identifiers, and unrelated re
 The standard suite exercises real application logic with temporary SQLite databases and subprocess restarts. Provider and connector tests use mock inference or fixture responses. GitHub’s chat API test verifies dispatch and evidence against a fixture MCP server. Gmail and Calendar tests cover successful reads, failures, and write rejection with mocked Composio. A previous production-server smoke check covered navigation at 1440 px and 390 px and streamed chat with mock inference.
 
 Live Ollama, GitHub, Gmail, and Calendar were outside this submission verification run. Follow the demos above for account-specific validation. To run the optional live Ollama smoke test with a running local model, use `$env:OPENCREWBOT_TEST_OLLAMA = "1"` in PowerShell before `pnpm test`.
+
+### Previous live verification
+
+The following capabilities were successfully demonstrated during development on a Windows laptop with an Intel Core i5-1135G7 processor, 16 GB RAM, and Intel Iris Xe graphics.
+
+| Capability | Verified result |
+| --- | --- |
+| Local Ollama inference | Successful qwen3:4b responses and inference telemetry. |
+| Chief of Staff | Agent delegation and consolidated task results. |
+| Dynamic agent creation | Specialist creation and execution. |
+| GitHub MCP | Actual repository commit SHA and message retrieval. |
+| Gmail | Actual email subject and sender retrieval. |
+| Google Calendar | Event retrieval with correct local timezone and start/end times. |
+| Durable tasks | Completed task persistence after application restart. |
+| Persistent memory | Agent preference recall across application restarts. |
+| Scheduled workflows | Successful scheduled task execution and persistent run history. |
+
+These were targeted live demonstrations performed during development, separate from the final automated regression suite. Hosted inference providers and general-purpose external write operations were not comprehensively live-tested.
+
 
 ## Known limitations and next steps
 
