@@ -205,7 +205,12 @@ async function executeTask(id: string, signal: AbortSignal) {
         taskRun: {
           messageId, signal, toolsBlocked: task.toolsBlocked || task.toolFree === true,
           requireApproval: Boolean(task.scheduleId),
-          outputBudget: task.planId ? (task.toolFree ? 512 : 768) : 1024,
+          outputBudget:
+             process.env.OPENCREWBOT_CLOUD_MODE === "1"
+               ? 2048
+               :task.planId
+                ?(task.toolFree ? 512 : 768)
+                :1024,
           phase: (phase) => {
             if (phase === lastPhase) return;
             lastPhase = phase;

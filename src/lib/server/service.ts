@@ -1,4 +1,5 @@
 // What the API routes call. Keeps validation and side effects in one place.
+import { applyCloudPolicy } from "./cloud-policy";
 import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -7,7 +8,7 @@ import { DATA_DIR } from "./config";
 import { InputError } from "./errors";
 import * as store from "./db";
 import { publish } from "./bus";
-import { LOCAL_MODEL } from "../shared/types";
+import { defaultModelTarget } from "./model-defaults";
 import { modelSettings } from "./model-routing";
 import { deleteWorkspace, writeMemory } from "./memory-files";
 import { forgetConversation, resetBot, runTurn, runningBots, stopConversation } from "./runtime";
@@ -65,7 +66,7 @@ async function seed() {
       "Research before answering anything time-sensitive. Search, read the best two or three sources, then answer with the URLs you used. Say plainly when sources disagree or you couldn't verify something.",
     emoji: "🔭",
     color: "#2f7df6",
-    model: LOCAL_MODEL,
+    ...defaultModelTarget(),
     provider: "ollama",
     tools: { ...tools, codeMode: true },
     approval: "ask",
@@ -79,7 +80,7 @@ async function seed() {
       "Write in plain, specific language. Match the person's voice once you know it, and keep their style preferences in memory. Offer one tight draft, not three options.",
     emoji: "✒️",
     color: "#e0663d",
-    model: LOCAL_MODEL,
+    ...defaultModelTarget(),
     provider: "ollama",
     tools: { ...tools, webSearch: false },
     approval: "ask",
@@ -93,7 +94,7 @@ async function seed() {
       "Turn vague goals into a short, ordered plan with owners. Keep decisions and open questions in memory. In rooms, hand research to @scout and drafting to @quill.",
     emoji: "🧭",
     color: "#1f9d6b",
-    model: LOCAL_MODEL,
+    ...defaultModelTarget(),
     provider: "ollama",
     tools,
     approval: "ask",
@@ -162,10 +163,11 @@ export async function updateBot(id: string, patch: Partial<BotInput>): Promise<B
     connections: patch.connections ?? bot.connections,
     handle: patch.handle !== undefined || patch.name !== undefined ? await uniqueHandle(patch.handle || patch.name || bot.handle, id) : bot.handle,
   };
-  await store.saveBot(next);
+  const secured = applyCloudPolicy(next);
+  await store.saveBot(secured);
   await resetBot(id);
   publish({ type: "bots-changed" });
-  return next;
+  return secured;
 }
 
 export async function deleteBot(id: string): Promise<void> {

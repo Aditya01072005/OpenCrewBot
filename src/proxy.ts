@@ -1,62 +1,157 @@
-// The API has no sign-in: it trusts whoever can reach it, which should only be
-// you, on this machine. Two layers keep it that way:
-//
-// - Network: `pnpm dev` / `pnpm start` listen on 127.0.0.1 only, so other
-//   devices can't connect at all. That binding is the real boundary.
-// - Browser: this guard refuses requests from other websites (so a page you
-//   visit can't send messages, approve actions or add servers through your
-//   browser) and requests addressed to any host but localhost (DNS rebinding).
-//   Browsers can't forge these headers, but other programs can, so this is not
-//   a substitute for the loopback binding or for real sign-in.
+import { timingSafeEqual, createHash } from "node:crypto";
 import { NextResponse, type NextRequest } from "next/server";
 
-const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
+const LOCAL_HOSTS = new Set([
+  "localhost",
+  "127.0.0.1",
+  "[::1]",
+  "::1",
+]);
 
 function allowedHosts(): Set<string> {
   const extra = (process.env.OPENCREWBOT_ALLOWED_HOSTS ?? "")
     .split(",")
     .map((h) => h.trim().toLowerCase())
     .filter(Boolean);
+
   return new Set([...LOCAL_HOSTS, ...extra]);
 }
 
 function hostname(hostHeader: string | null): string {
   if (!hostHeader) return "";
-  // Strip the port, keeping IPv6 brackets intact.
-  return hostHeader.startsWith("[") ? hostHeader.slice(0, hostHeader.indexOf("]") + 1) : hostHeader.split(":")[0];
+
+  return hostHeader.startsWith("[")
+    ? hostHeader.slice(0, hostHeader.indexOf("]") + 1)
+    : hostHeader.split(":")[0];
 }
 
-const forbidden = (why: string) => NextResponse.json({ error: `Blocked: ${why}` }, { status: 403 });
+function secureEqual(a: string, b: string): boolean {
+  const hashA = createHash("sha256").update(a).digest();
+  const hashB = createHash("sha256").update(b).digest();
+
+  return timingSafeEqual(hashA, hashB);
+}
+
+function forbidden(why: string) {
+  return NextResponse.json(
+    { error: `Blocked: ${why}` },
+    {
+      status: 403,
+      headers: { "Cache-Control": "no-store" },
+    }
+  );
+}
+
+function unauthorized() {
+  return new NextResponse("Authentication required.", {
+    status: 401,
+    headers: {
+      "WWW-Authenticate": 'Basic realm="OpenCrewBot", charset="UTF-8"',
+      "Cache-Control": "no-store",
+    },
+  });
+}
 
 export function proxy(request: NextRequest) {
+  const cloudMode =
+    process.env.OPENCREWBOT_CLOUD_MODE === "1";
+
   const host = request.headers.get("host");
-  if (!allowedHosts().has(hostname(host).toLowerCase())) {
-    return forbidden("OpenCrewBot only answers on localhost. Set OPENCREWBOT_ALLOWED_HOSTS to serve it on another host name.");
-  }
+  const isApi = request.nextUrl.pathname.startsWith("/api/");
 
-  // Browsers label every request with where it came from. Only same-origin
-  // requests (the app itself) and direct navigation are allowed through.
-  const site = request.headers.get("sec-fetch-site");
-  if (site && site !== "same-origin" && site !== "none") return forbidden("cross-site request.");
-
-  const origin = request.headers.get("origin");
-  if (origin) {
-    let originHost = "";
-    try {
-      originHost = new URL(origin).host;
-    } catch {
-      return forbidden("bad origin.");
+  if (cloudMode || isApi) {
+    if (!allowedHosts().has(hostname(host).toLowerCase())) {
+      return forbidden("Host is not authorized.");
     }
-    if (originHost !== host) return forbidden("cross-origin request.");
   }
 
-  if (process.env.OPENCREWBOT_MOCK === "1" &&
-      /^\/api\/connections\/(?:composio\/|mcp\/[^/]+\/test$)/.test(request.nextUrl.pathname)) {
-    return forbidden("External connections are disabled in mock mode.");
+  if (cloudMode) {
+    const username = process.env.OPENCREWBOT_AUTH_USERNAME;
+    const password = process.env.OPENCREWBOT_AUTH_PASSWORD;
+
+    if (!username || !password) {
+      return new NextResponse(
+        "Cloud authentication is not configured.",
+        {
+          status: 503,
+          headers: { "Cache-Control": "no-store" },
+        }
+      );
+    }
+
+    const authorization =
+      request.headers.get("authorization") ?? "";
+
+    if (!authorization.startsWith("Basic ")) {
+      return unauthorized();
+    }
+
+    let credentials: string;
+
+    try {
+      credentials = Buffer.from(
+        authorization.slice(6),
+        "base64"
+      ).toString("utf8");
+    } catch {
+      return unauthorized();
+    }
+
+    if (!secureEqual(credentials, `${username}:${password}`)) {
+      return unauthorized();
+    }
   }
-  return NextResponse.next();
+
+  if (isApi) {
+    if (
+      cloudMode &&
+      /^\/api\/connections(?:\/|$)/.test(request.nextUrl.pathname)
+    ) {
+      return forbidden("External connections are disabled in cloud mode.");
+    }
+    const site = request.headers.get("sec-fetch-site");
+
+    if (site && site !== "same-origin" && site !== "none") {
+      return forbidden("cross-site request.");
+    }
+
+    const origin = request.headers.get("origin");
+
+    if (origin) {
+      let originHost = "";
+
+      try {
+        originHost = new URL(origin).host;
+      } catch {
+        return forbidden("bad origin.");
+      }
+
+      if (originHost !== host) {
+        return forbidden("cross-origin request.");
+      }
+    }
+
+    if (
+      process.env.OPENCREWBOT_MOCK === "1" &&
+      /^\/api\/connections\/(?:composio\/|mcp\/[^/]+\/test$)/.test(
+        request.nextUrl.pathname
+      )
+    ) {
+      return forbidden(
+        "External connections are disabled in mock mode."
+      );
+    }
+  }
+
+  const response = NextResponse.next();
+
+  if (cloudMode) {
+    response.headers.set("Cache-Control", "private, no-store");
+  }
+
+  return response;
 }
 
 export const config = {
-  matcher: "/api/:path*",
+  matcher: "/:path*",
 };

@@ -1,8 +1,9 @@
-import { z } from "zod";
+import { json, z } from "zod";
 import type { Row, InStatement } from "@libsql/client";
 import type { AgentProposal, ChiefDetail, ChiefPlan, ChiefStatus, ChiefStep } from "../shared/chief";
 import type { Task, TaskDetail } from "../shared/tasks";
-import { LOCAL_MODEL, type Bot } from "../shared/types";
+import type { Bot } from "../shared/types";
+import { defaultModelTarget } from "./model-defaults";
 import { db, getBot, listBots } from "./db";
 import { InputError } from "./errors";
 import { routedModel } from "./inference";
@@ -175,7 +176,7 @@ export async function decideChiefAgent(id: string, approve: boolean, cancel = fa
   const bot = approve ? { ...await prepareBot({
     name: proposal.name, title: proposal.title, description: proposal.description,
     instructions: proposal.instructions, capabilities: proposal.capabilities,
-    emoji: "✦", color: "#6b65d8", provider: "ollama", model: LOCAL_MODEL,
+    emoji: "✦", color: "#6b65d8", ...defaultModelTarget(),
     approval: "readonly", pinned: false, connections: [],
     tools: { webSearch: false, memory: false, codeMode: false, browser: false, askUser: proposal.askUser },
   }, `gen-${id}`), provisioning: { nameKey: botIdentity(proposal.name), specialtyKey: botIdentity(proposal.title) } } : undefined;
@@ -246,15 +247,32 @@ function orderedSteps(raw: unknown, bots: Bot[], planId: string, objective: stri
 }
 
 async function chiefReply(system: string, payload: unknown, schema: z.ZodType, signal: AbortSignal, budget: number): Promise<unknown> {
-  const model = routedModel(modelPlan({ provider: "ollama", model: LOCAL_MODEL }, "structured"), true, () => {});
+  const model = routedModel(modelPlan(defaultModelTarget(), "structured"), true, () => {});
+  const jsonSchema = z.toJSONSchema(schema, {
+    target: "draft-7",
+  }) as JsonFormat["schema"];
+
+  const systemPrompt =
+  process.env.OPENCREWBOT_CLOUD_MODE === "1"
+    ? `${system}
+
+  Return only a valid JSON object matching this JSON schema exactly:
+  ${JSON.stringify(jsonSchema)}
+
+  Include all required properties.
+  Use the exact property names and data types.
+  Omit optional properties when they are not applicable.
+  Do not include Markdown or explanatory text.`
+      : system;
+
   const { stream } = await model.doStream({
     prompt: [
-      { role: "system", content: system },
+      { role: "system", content: systemPrompt },
       { role: "user", content: [{ type: "text", text: JSON.stringify(payload) }] },
     ],
     abortSignal: AbortSignal.any([signal, AbortSignal.timeout(240_000)]),
     providerOptions: { opencrewbot: { think: false } },
-    responseFormat: { type: "json", schema: z.toJSONSchema(schema, { target: "draft-7" }) as JsonFormat["schema"] },
+    responseFormat: { type: "json", schema: jsonSchema},
     maxOutputTokens: budget,
   });
   const reader = stream.getReader();
@@ -452,6 +470,16 @@ async function runModelStage(row: StoredPlan, signal: AbortSignal) {
     }
   } catch (error) {
     if (signal.aborted) return;
+    if (error instanceof z.ZodError) {
+      console.error(
+        "[Chief validation error]",
+        JSON.stringify(
+          error.issues.map(({ path, code }) => ({ path, code })),
+          null,
+          2
+        )
+      );
+    }
     await fail(error instanceof z.ZodError ? "The Chief of Staff returned an invalid response format."
       : error instanceof Error ? error.message : "The Chief of Staff request failed.");
   }

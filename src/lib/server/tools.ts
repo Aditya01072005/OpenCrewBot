@@ -1,5 +1,6 @@
 // The tools a bot gets, from its settings. Names are short snake_case words
 // because open models pick tools by name more reliably that way.
+import { applyCloudPolicy } from "./cloud-policy";
 import type { ToolsInput } from "@mastra/core/agent";
 import { createTool, createCodeMode, type ToolExecutionContext } from "@mastra/core/tools";
 import { createTavilyCrawlTool, createTavilyExtractTool, createTavilySearchTool } from "@mastra/tavily";
@@ -79,6 +80,7 @@ export interface BotToolset {
 }
 
 export function buildTools(bot: Bot, mock = false, check?: ToolCheck, roomFor?: RoomForTool): BotToolset {
+  bot = applyCloudPolicy(bot);
   const tools: ToolsInput = {};
   const instructions: string[] = [];
   const capabilities: string[] = [];

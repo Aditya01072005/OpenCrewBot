@@ -2,6 +2,7 @@
 // sessions, thread history, tool approvals and ask-user suspensions. This file
 // gives each bot one controller, each conversation one session, and folds the
 // controller's events into the chat messages the UI renders.
+import { applyCloudPolicy, isCloudMode } from "./cloud-policy";
 import { RequestContext } from "@mastra/core/request-context";
 import { Agent } from "@mastra/core/agent";
 import { AgentController, type AgentControllerEvent, type Session } from "@mastra/core/agent-controller";
@@ -99,13 +100,18 @@ async function currentTurnBot(folder: TurnFolder): Promise<Bot | null> {
     const room = await getRoom(conversationId.slice(5));
     if (!botId || !room?.memberIds.includes(botId)) return null;
   }
-  return botId ? getBot(botId) : null;
+  const bot = botId ? await getBot(botId) : null;
+  return bot ? applyCloudPolicy(bot) : null;
 }
 
 /** A Browserbase cloud browser, reached over CDP. The session starts on the
  * bot's first browser action and is released when its controller closes. */
 async function createBrowser(bot: Bot, check: ToolCheck): Promise<MastraBrowser | undefined> {
-  if (!bot.tools.browser || botProvider(bot) === "mock") return undefined;
+  if (
+    isCloudMode() ||
+    !bot.tools.browser ||
+    botProvider(bot) === "mock"
+  ) return undefined;
   const { AgentBrowser } = await import("@mastra/agent-browser");
   const model = botProvider(bot) === "nebius" && !bot.taskModels && !bot.fallbackModels?.length ? await findModel(bot.model) : undefined;
   const browser = new AgentBrowser({
@@ -126,13 +132,15 @@ async function createBrowser(bot: Bot, check: ToolCheck): Promise<MastraBrowser 
 }
 
 async function buildRuntime(bot: Bot, toolsBlocked: boolean): Promise<BotRuntime> {
+  bot = applyCloudPolicy(bot);
   const id = runtimeKey(bot.id, toolsBlocked);
   const connectorVersion = !toolsBlocked && bot.connections.length ? await connectionsVersion() : 0;
   const signature = await signatureOf(bot, connectorVersion);
   const holder = { bot };
   const memory = new Memory({ storage: state.storage, options: { lastMessages: toolsBlocked ? 1 : 40 } });
   const mock = botProvider(bot) === "mock";
-  const connectors = mock || toolsBlocked ? undefined
+  const connectors = mock || toolsBlocked || isCloudMode()
+    ? undefined
     : await buildConnectorTools(bot, `bot-${bot.id}-${Date.now()}`);
   const readOnlyTool = (name: string) => connectors?.github.has(name) ||
     (isComposioRead(name) && connectors?.sources.has(name));
@@ -347,6 +355,7 @@ async function dropRuntime(botId: string, toolsBlocked = false): Promise<void> {
 }
 
 async function runtimeFor(bot: Bot, toolsBlocked: boolean): Promise<BotRuntime> {
+  bot = applyCloudPolicy(bot);
   const id = runtimeKey(bot.id, toolsBlocked);
   let runtime = state.runtimes.get(id);
   if (runtime && runtime.signature !== (await signatureOf(bot, toolsBlocked ? 0 : undefined))) {
@@ -364,6 +373,7 @@ async function runtimeFor(bot: Bot, toolsBlocked: boolean): Promise<BotRuntime> 
 }
 
 async function sessionFor(bot: Bot, conversationId: ConversationId, taskRun?: TaskRun): Promise<Session> {
+  bot = applyCloudPolicy(bot);
   const toolsBlocked = taskRun?.toolsBlocked ?? false;
   const runtime = await runtimeFor(bot, toolsBlocked);
   const generation = await conversationGeneration(conversationId);
@@ -741,7 +751,7 @@ export function runTurn(request: TurnRequest): Promise<ChatMessage | null> {
 
 async function executeTurn({ bot, conversationId, content, taskText, route, taskRun }: TurnRequest): Promise<ChatMessage> {
   const epoch = stopEpochOf(conversationId);
-  const latest = (await getBot(bot.id)) ?? bot;
+  const latest = applyCloudPolicy((await getBot(bot.id)) ?? bot);
   taskRun?.signal.throwIfAborted();
   const k = key(conversationId, latest.id);
   const folder = new TurnFolder(conversationId, latest, classifyTask(taskText ?? content), route, taskRun);

@@ -256,8 +256,53 @@ function upstream(target: ModelTarget) {
     baseURL: endpoint.href.replace(/\/$/, ""),
     apiKey: process.env.OPENAI_COMPATIBLE_API_KEY || undefined,
     includeUsage: true,
-    supportsStructuredOutputs: true,
-    fetch: (input, init) => fetch(input, { ...init, redirect: "error" }),
+    supportsStructuredOutputs:
+      process.env.OPENCREWBOT_CLOUD_MODE !== "1",
+    fetch: (input, init) => {
+      if (
+        process.env.OPENCREWBOT_CLOUD_MODE === "1" &&
+        typeof init?.body === "string"
+      ) {
+        const body = JSON.parse(init.body);
+        if (Array.isArray(body.messages)) {
+          for (const message of body.messages) {
+            if (message.role === "assistant") {
+              delete message.reasoning_content;
+            }
+          }
+
+          init = {
+            ...init,
+            body:JSON.stringify(body),
+          };
+        }
+
+        console.info("[Cloud inference]", {
+          model: body.model,
+          reasoning_effort: body.reasoning_effort,
+          max_tokens: body.max_tokens,
+          max_completion_tokens: body.max_completion_tokens,
+        });
+      }
+
+      return fetch(input, { ...init, redirect: "error" })
+       .then(async (response) => {
+        if (
+          process.env.OPENCREWBOT_CLOUD_MODE === "1" &&
+          !response.ok
+        ) {
+          const errorBody = await response.clone().json().catch(() => null);
+          console.error("[Cloud inference error]", {
+            status: response.status,
+            code: errorBody?.error?.code,
+            type: errorBody?.error?.type,
+            message: errorBody?.error?.message,
+          });
+        }
+
+        return response;
+      });
+    },
   }).chatModel(target.model);
 }
 
@@ -355,8 +400,27 @@ export function routedModel(
           let complete = false;
           const envelope = !structured && target.provider === "ollama" && options.providerOptions?.opencrewbot?.answerEnvelope === true;
           const request: Options = { ...options, abortSignal: signal };
+          if (process.env.OPENCREWBOT_CLOUD_MODE === "1") {
+            request.maxOutputTokens = Math.min(
+              Math.max(options.maxOutputTokens ?? 2048,3072),
+              4096
+            );
+
+            request.providerOptions = {
+              ...request.providerOptions,
+              openaiCompatible: {
+                ...request.providerOptions?.openaiCompatible,
+                reasoningEffort: "low",
+              },
+            };
+          }
+
           if (forceAnswerFrame) request.providerOptions = {
-            ...options.providerOptions, opencrewbot: { ...options.providerOptions?.opencrewbot, forceAnswerFrame },
+            ...request.providerOptions,
+            opencrewbot: {
+              ...request.providerOptions?.opencrewbot,
+              forceAnswerFrame,
+            },
           };
           if (structured || envelope) {
             request.tools = undefined;

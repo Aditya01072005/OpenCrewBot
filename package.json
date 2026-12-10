@@ -8,7 +8,8 @@
     "build": "next build",
     "start": "next start -H 127.0.0.1",
     "lint": "eslint",
-    "test": "node --import ./tests/source-loader.mjs --test tests/*.test.mjs"
+    "test": "node --import ./tests/source-loader.mjs --test tests/*.test.mjs",
+    "start:cloud": "node scripts/start-cloud.mjs"
   },
   "dependencies": {
     "@ai-sdk/openai-compatible": "^2.0.96",

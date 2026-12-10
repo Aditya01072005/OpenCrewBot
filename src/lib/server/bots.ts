@@ -1,3 +1,4 @@
+import { applyCloudPolicy } from "./cloud-policy";
 import { randomUUID } from "node:crypto";
 import type { Bot, BotInput } from "../shared/types";
 import { listBots } from "./db";
@@ -18,13 +19,30 @@ export function botIdentity(text: string | undefined) {
   return typeof text === "string" ? text.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "") : "";
 }
 
-export async function prepareBot(input: BotInput, id = randomUUID().slice(0, 8)): Promise<Bot> {
+export async function prepareBot(
+  input: BotInput,
+  id = randomUUID().slice(0, 8)
+): Promise<Bot> {
   const tools: Partial<Bot["tools"]> = input.tools ?? {};
-  return {
-    ...input, id, provisioning: undefined, name: input.name.trim(), approval: input.approval ?? "ask",
-    tools: { webSearch: false, memory: false, codeMode: false, browser: false, askUser: false, ...tools },
+
+  const bot: Bot = {
+    ...input,
+    id,
+    provisioning: undefined,
+    name: input.name.trim(),
+    approval: input.approval ?? "ask",
+    tools: {
+      webSearch: false,
+      memory: false,
+      codeMode: false,
+      browser: false,
+      askUser: false,
+      ...tools,
+    },
     connections: input.connections ?? [],
     handle: await uniqueHandle(input.handle || input.name),
     createdAt: new Date().toISOString(),
   };
+
+  return applyCloudPolicy(bot);
 }

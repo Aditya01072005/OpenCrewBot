@@ -1,3 +1,4 @@
+import { defaultModelTarget } from "./model-defaults";
 import { z } from "zod";
 import { MODEL_PROVIDERS, MODEL_TASKS, type Bot, type ModelProvider, type ModelTask } from "../shared/types";
 
@@ -22,8 +23,16 @@ export function reasoningOverride(text: string): boolean | undefined {
   return value === undefined ? undefined : value.toLowerCase() === "think";
 }
 
-export function botProvider(bot: Pick<Bot, "provider" | "model">): ModelProvider {
-  return globalMock() ? "mock" : (bot.provider ?? "nebius");
+export function botProvider(
+  bot: Pick<Bot, "provider" | "model">
+): ModelProvider {
+  if (globalMock()) return "mock";
+
+  if (process.env.OPENCREWBOT_CLOUD_MODE === "1") {
+    return "compatible";
+  }
+
+  return bot.provider ?? "nebius";
 }
 
 export function classifyTask(text: string): ModelTask | undefined {
@@ -39,6 +48,9 @@ export function explicitlyToolFree(text: string): boolean {
 export function modelPlan(bot: Pick<Bot, "provider" | "model" | "taskModels" | "fallbackModels">, task?: ModelTask) {
   const provider = botProvider(bot);
   if (provider === "mock") return [];
+  if (process.env.OPENCREWBOT_CLOUD_MODE === "1") {
+    return [defaultModelTarget()];
+  }
   const primary = { provider, model: bot.model };
   const routed = task && bot.taskModels?.[task];
   const targets = [...(routed ? [routed, primary] : [primary]), ...(bot.fallbackModels ?? [])];
