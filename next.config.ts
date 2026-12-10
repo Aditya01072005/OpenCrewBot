@@ -3,6 +3,9 @@ import type { NextConfig } from "next";
 const nextConfig: NextConfig = {
   cacheComponents: true,
   partialPrefetching: true,
+  experimental: {
+    cpus: 2,
+  },
   // Keep the dev badge clear of the sidebar's bottom bar.
   devIndicators: { position: "bottom-right" },
   // Mastra and its runtimes (LibSQL, QuickJS, agent-browser) use Node-only
